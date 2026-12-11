@@ -96,7 +96,10 @@ def pitch_to_top_down(
             return
         # Already a paced multi-step push (own `steps`/`dy_step`/sleep cadence); skip the
         # humanize sub-stepping so recalibration doesn't balloon from a few 0.03s ticks.
-        h.relative_camera(runtime.controller, 0, dy_step, humanize=False)
+        if h.relative_camera is _nav_ctrl.relative_camera:
+            h.relative_camera(runtime.controller, 0, dy_step, humanize=False)
+        else:
+            h.relative_camera(runtime.controller, 0, dy_step)
         runtime.sleep(0.03)
     runtime.sleep(settle_s)
 

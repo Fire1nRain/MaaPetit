@@ -9,7 +9,7 @@ import os
 import random
 import re
 import time as wall_time
-from typing import Protocol
+from typing import Protocol, TypedDict
 from maapetit.agent.task_control import task_time as time
 
 from .models import GameWindowClosed, NavigationError
@@ -1601,7 +1601,16 @@ _DEFAULT_MOUSE_MOTION_SPEED = "instant"
 # `ForegroundSession.mouse_motion_speed`). `None` means "no sub-stepping at
 # all" -- the exact single-shot behavior this project shipped with before
 # humanized motion existed, i.e. the speed a user picks "Instant" for.
-_MOUSE_MOTION_PRESETS: dict = {
+class _MotionProfile(TypedDict):
+    min_dist: float
+    max_steps: int
+    step_span: float
+    interval: float
+    jitter: float
+    pixel_jitter: int
+
+
+_MOUSE_MOTION_PRESETS: dict[str, _MotionProfile | None] = {
     "instant": None,
     "brisk": {
         "min_dist": 9.0, "max_steps": 10, "step_span": 24.0,
@@ -1625,7 +1634,7 @@ def _ease_in_out(u: float) -> float:
     return u * u * (3.0 - 2.0 * u)
 
 
-def _resolve_motion_profile(explicit, session) -> dict | None:
+def _resolve_motion_profile(explicit: bool | str | None, session: object | None) -> _MotionProfile | None:
     """Resolve the active named speed to its step-profile (or None for "instant"/no sub-stepping).
 
     Precedence: an explicit per-call override (bool or preset name) > the
@@ -1642,13 +1651,13 @@ def _resolve_motion_profile(explicit, session) -> dict | None:
         if env_speed is not None:
             speed = env_speed
         elif session is not None:
-            speed = session.mouse_motion_speed
+            speed = str(getattr(session, "mouse_motion_speed", _DEFAULT_MOUSE_MOTION_SPEED))
         else:
             speed = _DEFAULT_MOUSE_MOTION_SPEED
     return _MOUSE_MOTION_PRESETS.get(speed, _MOUSE_MOTION_PRESETS[_DEFAULT_MOUSE_MOTION_SPEED])
 
 
-def _humanized_motion_steps(dx: int, dy: int, profile: dict):
+def _humanized_motion_steps(dx: int, dy: int, profile: _MotionProfile) -> Generator[tuple[int, int, float]]:
     """Split one requested relative-move delta into an eased burst of smaller sub-moves.
 
     Sub-step sums always reconcile to exactly (dx, dy) on the final step regardless of
@@ -1684,7 +1693,7 @@ def _humanized_motion_steps(dx: int, dy: int, profile: dict):
         yield int(step_dx), int(step_dy), delay
 
 
-def _send_relative_move_once(controller: ControllerProtocol, adapter, dx: int, dy: int) -> bool:
+def _send_relative_move_once(controller: ControllerProtocol, adapter: ForegroundInput, dx: int, dy: int) -> bool:
     """Send one physical relative-move delta, confining the OS cursor only for this single call."""
     if dx == 0 and dy == 0:
         return True
