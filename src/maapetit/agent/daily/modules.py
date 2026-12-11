@@ -1,7 +1,7 @@
 """Modular T0/T1 daily routines and unified module registry for 《星布谷地》."""
 from __future__ import annotations
 
-from typing import Callable
+from typing import Any, Callable
 
 from .catalog import (
     ACTIVITY_DAILY_TABS,
@@ -12,7 +12,7 @@ from .catalog import (
 from .runtime import Runtime
 
 
-def run_vip_card(runtime: Runtime, config: dict) -> ModuleResult:
+def run_vip_card(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Claim daily 种星月卡 reward popup or clear startup modals."""
     del config
     runtime.log("【种星月卡】检查每日月卡福利弹窗……")
@@ -37,7 +37,7 @@ def run_vip_card(runtime: Runtime, config: dict) -> ModuleResult:
     return ModuleResult("种星月卡", "done", "未检测到待领取月卡弹窗（可能今日已领或未开通）")
 
 
-def run_activity_center(runtime: Runtime, config: dict) -> ModuleResult:
+def run_activity_center(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Open 活动中心 and claim daily sign-in / milestone rewards (never spends 络米 on 补签)."""
     allow_makeup = bool(config.get("allow_makeup_signin", False))
     runtime.log("【活动中心】打开活动中心并扫描每日签到与进度奖励……")
@@ -78,7 +78,7 @@ def run_activity_center(runtime: Runtime, config: dict) -> ModuleResult:
     return ModuleResult("活动中心签到", "done", summary)
 
 
-def run_lemi_footprints(runtime: Runtime, config: dict) -> ModuleResult:
+def run_lemi_footprints(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Open 络米足迹, inspect today's rotating daily missions, and claim completed rewards."""
     del config
     runtime.log("【络米足迹】打开络米足迹并领取已完成足迹、每日任务与成就奖励……")
@@ -115,7 +115,7 @@ def run_lemi_footprints(runtime: Runtime, config: dict) -> ModuleResult:
     return ModuleResult("络米足迹领奖", "done", f"已领取足迹/成就奖励 {claimed} 次{mission_note}")
 
 
-def run_little_corner(runtime: Runtime, config: dict) -> ModuleResult:
+def run_little_corner(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Open 小街角, browse/like posts toward daily cap, and claim participation rewards."""
     browse_count = max(1, min(12, int(config.get("little_corner_browse_count", 5))))
     runtime.log(f"【小街角】打开小街角，自动浏览 {browse_count} 屏并领取每日奖励……")
@@ -148,7 +148,7 @@ def run_little_corner(runtime: Runtime, config: dict) -> ModuleResult:
     return ModuleResult("小街角浏览点赞", "done", summary)
 
 
-def run_daily_shop_freebies(runtime: Runtime, config: dict) -> ModuleResult:
+def run_daily_shop_freebies(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Claim daily 0-cost freebies (store_id=8101 wheel ticket) and optional daily Star Anchors (store_id=2)."""
     buy_anchors = max(0, min(STAR_ANCHOR_DAILY_LIMIT, int(config.get("buy_star_anchors", 0))))
     anchor_note = f" + 购入星锚上限 {buy_anchors} 个" if buy_anchors > 0 else "（仅领取 0 消耗免费项）"
@@ -190,7 +190,7 @@ def run_daily_shop_freebies(runtime: Runtime, config: dict) -> ModuleResult:
     return ModuleResult("每日免费项与星锚", "done", f"领取免费项 {claimed} 次{anchor_summary}")
 
 
-def run_letter_box(runtime: Runtime, config: dict) -> ModuleResult:
+def run_letter_box(runtime: Runtime, config: dict[str, Any]) -> ModuleResult:
     """Claim all attachments in 飞件箱 (【一键领取】) and optionally 【删除已读】."""
     delete_read = bool(config.get("delete_read_mail", False))
     runtime.log("【飞件箱】检查飞件箱入口并执行一键领取……")
@@ -225,7 +225,7 @@ def run_letter_box(runtime: Runtime, config: dict) -> ModuleResult:
     return ModuleResult("飞件箱一键领取", "done", f"飞件箱处理完成{note}（操作 {actions} 次）")
 
 
-def _load_t1_runners() -> dict[str, tuple[str, Callable[[Runtime, dict], ModuleResult]]]:
+def _load_t1_runners() -> dict[str, tuple[str, Callable[[Runtime, dict[str, Any]], ModuleResult]]]:
     from .t1_modules import (
         run_crop_market,
         run_footprint_router,
@@ -270,7 +270,7 @@ DEFAULT_MODULE_ORDER: tuple[str, ...] = (
     "lemi_footprints",
 )
 
-MODULE_REGISTRY: dict[str, tuple[str, Callable[[Runtime, dict], ModuleResult]]] = {
+MODULE_REGISTRY: dict[str, tuple[str, Callable[[Runtime, dict[str, Any]], ModuleResult]]] = {
     "vip_card": ("种星月卡", run_vip_card),
     "activity_center": ("活动中心签到", run_activity_center),
     "daily_shop": ("每日免费项与星锚", run_daily_shop_freebies),

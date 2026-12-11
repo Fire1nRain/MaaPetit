@@ -142,7 +142,6 @@ class GuideConfirmDetectorTests(unittest.TestCase):
     def test_bright_scenery_never_triggers_the_detector(self) -> None:
         self.assertIsNone(detect_guide_confirm_popup(np.full((720, 1280, 3), (200, 220, 235), np.uint8)))
         self.assertIsNone(detect_guide_confirm_popup(np.zeros((720, 1280, 3), np.uint8)))
-        self.assertIsNone(detect_guide_confirm_popup(None))
         self.assertIsNone(detect_guide_confirm_popup(np.zeros((40, 60, 3), np.uint8)))
 
     def test_pill_on_bright_backdrop_and_off_center_pills_are_rejected(self) -> None:

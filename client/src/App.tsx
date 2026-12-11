@@ -92,6 +92,7 @@ import {
 } from '@/utils/windowUtils';
 import { LoadingScreen } from './components/app';
 import { useRunResultNotifier } from '@/utils/useRunResultNotifier';
+import { DebugOverlaySyncBridge } from '@/components/DebugOverlaySyncBridge';
 
 /** Keep in step with SETUP_VERSION in FirstRunSetup, which stays lazily loaded. */
 const SETUP_VERSION = 1;
@@ -1864,6 +1865,8 @@ function App() {
           <LazyBadPathModal show={showBadPathModal} type={badPathType} />
         </Suspense>
       )}
+
+      <DebugOverlaySyncBridge ready={loadingState === 'success'} />
     </>
   );
 

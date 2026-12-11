@@ -8,6 +8,7 @@ Nothing here starts tasks, controls the game or contacts the network.
 from datetime import datetime
 import argparse
 import errno
+import io
 import json
 import os
 from pathlib import Path
@@ -660,8 +661,10 @@ def main():
     parser.add_argument("--allow-write", action="store_true", help="允许修改配置；默认只读")
     ALLOW_WRITE = parser.parse_args().allow_write
     # Keep Chinese text and line endings intact on a Windows console pipe.
-    sys.stdin.reconfigure(encoding="utf-8")
-    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    if isinstance(sys.stdin, io.TextIOWrapper):
+        sys.stdin.reconfigure(encoding="utf-8")
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     for line in sys.stdin:
         if not line.strip():
             continue

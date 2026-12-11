@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from maapetit.agent.action import bazaar_bridge_fishing as bazaar
 from maapetit.agent.daily.runtime import OCRHit, Runtime
 from maapetit.agent import fish_rarity as catalog
@@ -45,7 +47,8 @@ class EnglishCatchTests(unittest.TestCase):
                     return hits
 
                 rt = SimpleNamespace(ocr=ocr)
-                info = vision.recognize_catch_info(rt, toast_frames=(object(),), live_fallback=False)
+                dummy_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+                info = vision.recognize_catch_info(rt, toast_frames=(dummy_frame,), live_fallback=False)
                 self.assertEqual(info, vision.CatchOcrResult(name="皇帝星斑"))
 
     def test_dialogue_matches_caught_species_and_radiant_flag(self) -> None:
@@ -68,7 +71,8 @@ class EnglishCatchTests(unittest.TestCase):
             OCRHit("What a catch! It’s a rare Golden", (436, 568, 392, 25), 0.90),
         ]
         rt = SimpleNamespace(ocr=lambda **_kw: hits, capture_vertical_scale=1.0)
-        info = vision.recognize_catch_info(rt, dialogue_frame=object(), live_fallback=False)
+        dummy_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        info = vision.recognize_catch_info(rt, dialogue_frame=dummy_frame, live_fallback=False)
         self.assertEqual(info, vision.CatchOcrResult(name="金鳟"))
 
     def test_unrelated_hud_or_dialogue_is_not_a_catch(self) -> None:
@@ -139,8 +143,14 @@ class EnglishFishingStatusTests(unittest.TestCase):
         )
         fishing_vision = SimpleNamespace(
             tool_tab_ready=True,
+            rod_action_ready=False,
             is_tool_visible=lambda _frame: False,
             detect_bite=lambda _frame: SimpleNamespace(scale=1.0),
+        )
+        network_guard = SimpleNamespace(
+            check_and_recover=lambda *_a, **_kw: SimpleNamespace(
+                fatal=False, status="none", recovered=False, frame=frame, message=""
+            ),
         )
         reel = vision.ReelResult("caught", 0, False)
         with patch.object(bazaar, "run_reel_loop", return_value=reel):
@@ -148,6 +158,7 @@ class EnglishFishingStatusTests(unittest.TestCase):
                 rt, SimpleNamespace(), fishing_vision, SimpleNamespace(detect=lambda _f: None),
                 SimpleNamespace(), active_side="left", bite_timeout=5.0, reel_timeout=5.0,
                 record_harvest=False, harvest_counts=Counter(), cast_idx=1,
+                network_guard=network_guard,
             )
         self.assertEqual(outcome, "caught")
         self.assertEqual([call.args for call in rt.find_text.call_args_list], [(vision.NO_STAMINA_KEYWORDS,)])

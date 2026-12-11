@@ -122,7 +122,10 @@ def locked_maafw_version() -> str:
     uv_lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
     for pkg in uv_lock.get("package", []):
         if pkg.get("name") == "maafw":
-            return pkg["version"]
+            version = pkg["version"]
+            if not isinstance(version, str):
+                raise ValueError("uv.lock maafw version must be a string")
+            return version
     raise ValueError("uv.lock is missing the maafw package")
 
 
@@ -162,7 +165,7 @@ def verify_source():
     return files
 
 
-def download(artifact: dict) -> Path:
+def download(artifact: dict[str, str]) -> Path:
     CACHE.mkdir(parents=True, exist_ok=True)
     path = CACHE / artifact["name"]
     if path.is_file() and sha256(path) == artifact["sha256"]:
@@ -500,7 +503,10 @@ CLIENT_EMBEDDED_INPUTS = (
 
 
 def expected_client_version() -> str:
-    return read_json(ROOT / "client/package.json")["version"]
+    version = read_json(ROOT / "client/package.json")["version"]
+    if not isinstance(version, str):
+        raise ValueError("client/package.json version must be a string")
+    return version
 
 
 def client_embedded_input_hashes() -> dict[str, str]:

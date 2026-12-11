@@ -27,6 +27,8 @@ class _FakeHit:
 
 
 class _FakeRuntime:
+    capture_vertical_scale = 1.0
+
     def __init__(self, responses: dict[tuple[int, int, int, int], list[_FakeHit]], live_frame=None):
         self.responses = responses
         self.live_frame = live_frame
@@ -72,7 +74,7 @@ class CatchDialogueTests(unittest.TestCase):
                     capture=lambda: next(captured),
                     press_key=lambda key, **_kw: skips.append(key),
                 )
-                vision = SimpleNamespace(tool_tab_ready=True, is_tool_visible=lambda frame: frame is idle)
+                vision = SimpleNamespace(tool_tab_ready=True, rod_action_ready=False, is_tool_visible=lambda frame: frame is idle)
                 detect_dialogue = lambda frame: SimpleNamespace(kind="teardrop") if frame in text_by_frame else None
                 counts = Counter()
                 info = fv_mod.finish_catch_dialogue(
@@ -86,7 +88,10 @@ class CatchDialogueTests(unittest.TestCase):
                 self.assertEqual(skips, ["skip"] * 3)
 
     def test_waits_for_typing_before_advancing_the_first_page(self) -> None:
-        first, complete, idle = [object() for _ in range(3)]
+        first = np.zeros((720, 1280, 3), dtype=np.uint8)
+        complete = first.copy()
+        complete[580:620, 450:550] = 220
+        idle = np.zeros((720, 1280, 3), dtype=np.uint8)
         captured = iter((complete, idle))
         events = []
         def capture():
@@ -100,10 +105,10 @@ class CatchDialogueTests(unittest.TestCase):
             return [_FakeHit("焕 彩 个体", (470, 598, 210, 28), 0.96)]
 
         runtime = SimpleNamespace(
-            stopped=False, ocr=ocr, sleep=lambda _s: events.append("wait"), capture=capture,
+            stopped=False, capture_vertical_scale=1.0, ocr=ocr, sleep=lambda _s: events.append("wait"), capture=capture,
             press_key=lambda *_a, **_kw: events.append("skip"),
         )
-        vision = SimpleNamespace(tool_tab_ready=True, is_tool_visible=lambda frame: frame is idle)
+        vision = SimpleNamespace(tool_tab_ready=True, rod_action_ready=False, is_tool_visible=lambda frame: frame is idle)
         def detect_dialogue(frame):
             if frame is idle:
                 return None
@@ -114,31 +119,38 @@ class CatchDialogueTests(unittest.TestCase):
         self.assertEqual(events, ["wait", "frame", "read", "skip", "frame"])
 
     def test_mid_typing_radiant_prefix_waits_or_recovers_real_species_from_later_frame(self) -> None:
-        typing_frames = [object() for _ in range(6)]
-        complete = object()
-        idle = object()
+        typing_frames = []
+        for idx in range(6):
+            fr = np.zeros((720, 1280, 3), dtype=np.uint8)
+            fr[580:620, 440 + idx * 40 : 480 + idx * 40] = 220
+            typing_frames.append(fr)
+        typing_ids = {id(f) for f in typing_frames}
+        complete = np.zeros((720, 1280, 3), dtype=np.uint8)
+        complete[580:620, 440:780] = 220
+        idle = np.zeros((720, 1280, 3), dtype=np.uint8)
         captured = iter((*typing_frames[1:], complete, idle))
         ocr_text = {
-            typing_frames[-1]: ["呼、哈……更好的生态让生物焕发了新光彩！", "钓到了难得一见的"],
-            complete: ["呼、哈……更好的生态让生物焕发了新光彩！", "钓到了难得一见的月亮鱼的焕彩个体！"],
+            id(typing_frames[-1]): ["呼、哈……更好的生态让生物焕发了新光彩！", "钓到了难得一见的"],
+            id(complete): ["呼、哈……更好的生态让生物焕发了新光彩！", "钓到了难得一见的月亮鱼的焕彩个体！"],
         }
 
         def ocr(*, roi, frame):
             del roi
-            return [_FakeHit(t, (430, 560 + i * 34, 380, 26), 0.98) for i, t in enumerate(ocr_text[frame])]
+            return [_FakeHit(t, (430, 560 + i * 34, 380, 26), 0.98) for i, t in enumerate(ocr_text[id(frame)])]
 
         runtime = SimpleNamespace(
             stopped=False,
+            capture_vertical_scale=1.0,
             ocr=ocr,
             sleep=lambda _s: None,
             capture=lambda: next(captured),
             press_key=lambda *_a, **_kw: None,
         )
-        vision = SimpleNamespace(tool_tab_ready=True, is_tool_visible=lambda frame: frame is idle)
+        vision = SimpleNamespace(tool_tab_ready=True, rod_action_ready=False, is_tool_visible=lambda frame: frame is idle)
         detect_dialogue = lambda frame: (
             None
             if frame is idle
-            else SimpleNamespace(kind="typing" if frame in typing_frames else "teardrop")
+            else SimpleNamespace(kind="typing" if id(frame) in typing_ids else "teardrop")
         )
         counts = Counter()
         info = fv_mod.finish_catch_dialogue(
@@ -161,7 +173,12 @@ class CatchDialogueTests(unittest.TestCase):
         f3, f4, f5 = f2.copy(), f2.copy(), f2.copy()
         captures = iter((f1, f2, f3, f4, f5))
         sleeps = []
-        rt = SimpleNamespace(stopped=False, sleep=lambda s: sleeps.append(s), capture=lambda: next(captures))
+        rt = SimpleNamespace(
+            stopped=False,
+            capture_vertical_scale=1.0,
+            sleep=lambda s: sleeps.append(s),
+            capture=lambda: next(captures),
+        )
         settled, hit = fv_mod.wait_for_catch_dialogue_settle(
             rt,
             lambda _fr: SimpleNamespace(kind="typing"),
@@ -175,7 +192,12 @@ class CatchDialogueTests(unittest.TestCase):
         # 2. If the dialogue vanishes mid-wait, preserve the last frame that still contained the bubble.
         gone = np.zeros((720, 1280, 3), dtype=np.uint8)
         captures2 = iter((f1, gone))
-        rt2 = SimpleNamespace(stopped=False, sleep=lambda _s: None, capture=lambda: next(captures2))
+        rt2 = SimpleNamespace(
+            stopped=False,
+            capture_vertical_scale=1.0,
+            sleep=lambda _s: None,
+            capture=lambda: next(captures2),
+        )
         settled2, hit2 = fv_mod.wait_for_catch_dialogue_settle(
             rt2,
             lambda fr: None if fr is gone else SimpleNamespace(kind="typing"),
@@ -647,6 +669,12 @@ class _FakeAdapter:
     def minimized(self) -> bool:
         return self.user32.minimized
 
+    def window_alive(self) -> bool:
+        return self.user32.IsWindow(self.hwnd)
+
+    def foreground_window_info(self) -> dict[str, object]:
+        return {}
+
     def stopped(self) -> bool:
         return self.context.tasker.stopping
 
@@ -907,9 +935,6 @@ class FishingStatsMultiAccountUidTests(unittest.TestCase):
         self.assertEqual(fs_mod.detect_account_key(rt_a, frame=frame), "CN:123456789")
         self.assertEqual(fs_mod.detect_account_key(rt_b), "CN:200000002")
         self.assertIsNone(fs_mod.detect_account_key(rt_none, frame=frame))
-        # Test stubs without `.ocr` or `.try_detect_account` fail safely without raising.
-        self.assertIsNone(fs_mod.detect_account_key(SimpleNamespace(), frame=frame))
-        self.assertEqual(fs_mod.try_bind_tracker_account(SimpleNamespace(), rt_a, frame=frame), "default")
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -973,17 +998,17 @@ class FishingStatsMultiAccountUidTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             tracker = fs_mod.FishingSessionTracker("bazaar_bridge", root=root, min_flush_interval_s=0.0)
-            self.assertEqual(fs_mod.try_bind_tracker_account(tracker, rt, frame=frame), "default")
+            self.assertEqual(tracker.try_detect_account(rt, frame=frame), "default")
             self.assertEqual(ocr_calls, 1)
 
             # Empty casts (catches=0, casts=3) must bind UID BEFORE first flush locks `_flushed_once`.
-            self.assertEqual(fs_mod.try_bind_tracker_account(tracker, rt), "CN:123456789")
+            self.assertEqual(tracker.try_detect_account(rt), "CN:123456789")
             self.assertEqual(ocr_calls, 2)
             tracker.sync(casts=3, catches=0, escaped=3)
             self.assertTrue(tracker.flush(force=True))
 
             # Once bound, repeated checks must short-circuit without invoking OCR again.
-            self.assertEqual(fs_mod.try_bind_tracker_account(tracker, rt), "CN:123456789")
+            self.assertEqual(tracker.try_detect_account(rt), "CN:123456789")
             self.assertEqual(ocr_calls, 2)
             tracker.finish(status="completed")
 

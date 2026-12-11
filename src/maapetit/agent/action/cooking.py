@@ -517,7 +517,7 @@ class AutoCookAction(CustomAction):
     """Standalone auto-cooking loop for 《星布谷地》."""
 
     def run(self, context, argv):
-        params = parse_custom_param(getattr(argv, "custom_action_param", None), "自动做菜参数")
+        params = parse_custom_param(argv.custom_action_param, "自动做菜参数")
         max_rounds = max(0, int(params.get("max_rounds", 0) or 0))
         max_quality = normalize_cook_max_quality(params.get("max_quality", DEFAULT_COOK_MAX_QUALITY))
         runtime = Runtime(context)

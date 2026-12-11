@@ -10,7 +10,7 @@ import time
 from uuid import uuid4
 
 
-_ACTIVE = ContextVar("maapetit_performance", default=None)
+_ACTIVE: ContextVar[Performance | None] = ContextVar("maapetit_performance", default=None)
 _LIMITS = (1, 2, 5, 10, 20, 50, 100, 200, 300, 500, 1000, 2000, 5000, 10000)
 
 

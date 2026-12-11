@@ -197,7 +197,7 @@ class TestStructuredTelemetry(unittest.TestCase):
         )
         adapter = SimpleNamespace(check=lambda: None, release=lambda: None)
         coastal = SimpleNamespace(reticle_ready=True)
-        fvision = SimpleNamespace(tool_tab_ready=False, is_tool_visible=lambda _f: True)
+        fvision = SimpleNamespace(tool_tab_ready=False, rod_action_ready=False, is_tool_visible=lambda _f: True)
         detector = SimpleNamespace(detect=lambda _f: None)
         food_v = SimpleNamespace(ready=False)
         sampler = SimpleNamespace(
@@ -230,6 +230,20 @@ class TestStructuredTelemetry(unittest.TestCase):
         ])
         fish_calls = iter([[fish1], [fish2], []])
         stats: Counter[str] = Counter()
+        stats_tracker = SimpleNamespace(
+            new_catches=0,
+            try_detect_account=lambda *_a, **_kw: "default",
+            note_catch_rarity=lambda *_a, **_kw: None,
+            note_catch_radiant=lambda *_a, **_kw: None,
+            note_last_catch=lambda *_a, **_kw: None,
+            sync=lambda *_a, **_kw: None,
+            flush=lambda *_a, **_kw: False,
+        )
+        network_guard = SimpleNamespace(
+            check_and_recover=lambda *_a, **_kw: SimpleNamespace(
+                fatal=False, status="none", recovered=False, frame=None, message=""
+            ),
+        )
         with (
             patch.object(bf_mod, "detect_bazaar_canal_fish", side_effect=lambda *a, **kw: next(fish_calls, [])),
             patch.object(bf_mod, "aim_and_cast_reticle", side_effect=lambda *a, **kw: next(aim_seq)),
@@ -257,6 +271,8 @@ class TestStructuredTelemetry(unittest.TestCase):
                 avoid_competition=False,
                 harvest_counts=Counter(),
                 stats=stats,
+                stats_tracker=stats_tracker,
+                network_guard=network_guard,
             )
         self.assertEqual((status, c_add, cast_add, eat_add), ("done", 1, 1, 0))
         self.assertEqual(stats["aim_cancels"], 1)
@@ -297,7 +313,11 @@ class TestStructuredTelemetry(unittest.TestCase):
                 reg_mod._ACTION_TYPES.pop("test.stop_outcome", None)
 
             tasker = SimpleNamespace(stopping=stopping, controller=None)
-            context = SimpleNamespace(tasker=tasker, run_task=lambda *_a: None)
+            context = SimpleNamespace(
+                tasker=tasker,
+                run_task=lambda *_a: None,
+                get_node_data=lambda _name: None,
+            )
             with (
                 patch.object(reg_mod, "emit_event") as emit,
                 patch.object(reg_mod, "emit_env_profile_once"),
@@ -726,8 +746,15 @@ class TestStructuredTelemetry(unittest.TestCase):
                 )
                 fake_fishing_vision = SimpleNamespace(bite_ready=True)
                 fake_coastal_vision = SimpleNamespace(reticle_ready=True)
-                fake_tracker = SimpleNamespace(finish=lambda **kw: True, fish_rarity={})
-                context = SimpleNamespace(tasker=SimpleNamespace(stopping=False, controller=None))
+                fake_tracker = SimpleNamespace(
+                    finish=lambda **kw: True,
+                    fish_rarity={},
+                    try_detect_account=lambda *_a, **_kw: "default",
+                )
+                context = SimpleNamespace(
+                    tasker=SimpleNamespace(stopping=False, controller=None),
+                    get_node_data=lambda _name: None,
+                )
                 argv = SimpleNamespace(node_name="MaaPetit_CoastalFishing", custom_action_param=raw_param)
 
                 with (
@@ -741,7 +768,6 @@ class TestStructuredTelemetry(unittest.TestCase):
                     patch.object(cf_mod, "FoodVision", return_value=SimpleNamespace(ready=False)),
                     patch.object(cf_mod, "CoastalSampleCollector", return_value=SimpleNamespace()),
                     patch.object(cf_mod, "FishingSessionTracker", return_value=fake_tracker),
-                    patch.object(cf_mod, "try_bind_tracker_account", return_value="default"),
                     patch.object(cf_mod, "ensure_fishing_rod_equipped", return_value=True),
                 ):
                     ok = cf_mod.CoastalFishingAction().run(context=context, argv=argv)

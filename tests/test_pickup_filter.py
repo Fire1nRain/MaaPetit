@@ -1,7 +1,6 @@
 """Offline regression tests for resident auto-pickup sub-toggles & blacklist/whitelist filtering."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 import unittest
 
 import numpy as np
@@ -15,16 +14,11 @@ from maapetit.agent.daily.exploration import (
     PickupDetector,
     parse_pickup_keywords,
 )
-
-
-@dataclass
-class _FakeOcrHit:
-    text: str
-    box: tuple[int, int, int, int] | None = None
+from maapetit.agent.daily.runtime import OCRHit
 
 
 class _FakeRuntime:
-    def __init__(self, hits: list[_FakeOcrHit]) -> None:
+    def __init__(self, hits: list[OCRHit]) -> None:
         self._hits = hits
         self.ocr_calls = 0
 
@@ -142,8 +136,8 @@ class TestPickupFilter(unittest.TestCase):
         canvas = _draw_f_and_pickup_frame(detector, trailing_text_ink=True)
         # Even with empty blacklist and split OCR tokens ["拾取", "雪球"], must not trigger as bare "拾取".
         rt_split = _FakeRuntime([
-            _FakeOcrHit("拾取", (882, 434, 38, 22)),
-            _FakeOcrHit("雪球", (922, 434, 38, 22)),
+            OCRHit("拾取", (882, 434, 38, 22)),
+            OCRHit("雪球", (922, 434, 38, 22)),
         ])
         self.assertIsNone(detector.detect(canvas, runtime=rt_split))
         self.assertEqual(rt_split.ocr_calls, 1)
@@ -159,8 +153,8 @@ class TestPickupFilter(unittest.TestCase):
         detector = PickupDetector(exact_labels=(PICKUP_LABEL_HARVEST,))
         canvas = _draw_f_and_pickup_frame(detector, include_pickup_tpl=False)
         rt = _FakeRuntime([
-            _FakeOcrHit("采摘", (882, 434, 38, 22)),
-            _FakeOcrHit("莫白", (1010, 434, 36, 22)),
+            OCRHit("采摘", (882, 434, 38, 22)),
+            OCRHit("莫白", (1010, 434, 36, 22)),
         ])
         hit = detector.detect(canvas, runtime=rt)
         self.assertIsNotNone(hit)
@@ -172,8 +166,8 @@ class TestPickupFilter(unittest.TestCase):
         canvas = _draw_f_and_pickup_frame(detector, include_pickup_tpl=False)
 
         rt_chest = _FakeRuntime([
-            _FakeOcrHit("打开", (882, 434, 38, 22)),
-            _FakeOcrHit("莫白", (1010, 434, 36, 22)),
+            OCRHit("打开", (882, 434, 38, 22)),
+            OCRHit("莫白", (1010, 434, 36, 22)),
         ])
         hit = detector.detect(canvas, runtime=rt_chest)
         self.assertIsNotNone(hit)
@@ -182,8 +176,8 @@ class TestPickupFilter(unittest.TestCase):
 
         # Compound prompt `[F] 打开冰箱` must NOT match exact-only `AssistPickupAllowOpen`.
         rt_fridge = _FakeRuntime([
-            _FakeOcrHit("打开", (882, 434, 38, 22)),
-            _FakeOcrHit("冰箱", (922, 434, 38, 22)),
+            OCRHit("打开", (882, 434, 38, 22)),
+            OCRHit("冰箱", (922, 434, 38, 22)),
         ])
         self.assertIsNone(detector.detect(canvas, runtime=rt_fridge))
 
@@ -235,12 +229,16 @@ class TestPickupModes(unittest.TestCase):
         down_wait_error: Exception | None = None,
         up_ok: bool = True,
         up_wait_error: Exception | None = None,
+        linux: bool = False,
     ):
         import types
         from unittest import mock
         from maapetit.agent.daily.exploration import Exploration
         from maapetit.agent.game_keys import GameKeys
-        from maapetit.agent.navigation.controller import ForegroundInput
+        from maapetit.agent.navigation.controller import (
+            LinuxForegroundInput,
+            Win32ForegroundInput,
+        )
 
         now = [0.0]
         events: list[tuple[float, str, int]] = []
@@ -281,18 +279,18 @@ class TestPickupModes(unittest.TestCase):
 
         assist._assist_pause = fake_pause
 
-        # Use real ForegroundInput.release_key so held-tracking, focus-loss
+        # Use real platform release_key so held-tracking, focus-loss
         # force_key_up, and post_key_up fallback are exercised verbatim.
-        adapter = object.__new__(ForegroundInput)
+        adapter_cls = LinuxForegroundInput if linux else Win32ForegroundInput
+        adapter = object.__new__(adapter_cls)
         adapter.controller = ctrl
         adapter.held = set()
         adapter.buttons = set()
-        adapter._linux = lambda: False
         fg_state = [True]
         adapter.foreground = lambda: fg_state[0]
         adapter.click_mouse = mock.Mock(return_value=True)
         adapter.force_key_up = lambda code: events.append((now[0], "force_up", code))
-        adapter.release_key = types.MethodType(ForegroundInput.release_key, adapter)
+        adapter.release_key = types.MethodType(adapter_cls.release_key, adapter)
 
         node_params = {} if mode_param is None else {"mode": mode_param}
         return assist, adapter, events, now, fg_state, node_params
@@ -484,8 +482,7 @@ class TestPickupModes(unittest.TestCase):
         from maapetit.agent.navigation.controller import NavigationError
 
         # 1) Linux post_key_up returns succeeded=False -> retries once, keeps key in held, raises
-        assist, adapter, events, now, _, _ = self._make_assist("hold", up_ok=False)
-        adapter._linux = lambda: True
+        assist, adapter, events, now, _, _ = self._make_assist("hold", up_ok=False, linux=True)
         f_code = assist.game_keys.get("interact").code
         with mock.patch.object(exp_mod.wall_time, "monotonic", side_effect=lambda: now[0]):
             with self.assertRaises(NavigationError):
@@ -498,9 +495,8 @@ class TestPickupModes(unittest.TestCase):
 
         # 2) Linux post_key_up().wait() raises RuntimeError -> retries once, keeps key in held, raises
         assist, adapter, events, now, _, _ = self._make_assist(
-            "hold", up_wait_error=RuntimeError("linux uinput error")
+            "hold", up_wait_error=RuntimeError("linux uinput error"), linux=True
         )
-        adapter._linux = lambda: True
         with mock.patch.object(exp_mod.wall_time, "monotonic", side_effect=lambda: now[0]):
             with self.assertRaises(NavigationError):
                 assist._trigger_pickup(adapter, True, mode="hold")

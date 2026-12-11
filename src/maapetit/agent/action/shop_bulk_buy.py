@@ -13,6 +13,7 @@ from maa.custom_action import CustomAction
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.cooking_vision import CookingVision
 from maapetit.agent.daily.runtime import RESOURCE, Runtime
+from maapetit.agent.img_types import Frame
 from maapetit.agent.network_recovery import NetworkReconnectGuard
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import task_time
@@ -118,7 +119,7 @@ class ShopBulkBuyVision:
 
     def __init__(self, image_root: Path | None = None) -> None:
         base_dir = (image_root or RESOURCE) / "image" / "exploration"
-        self._templates: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        self._templates: dict[str, tuple[Frame, Frame, Frame]] = {}
         self._cooking_vision: CookingVision | None = None
         missing: list[str] = []
         for key in ITEM_ORDER:
@@ -142,7 +143,7 @@ class ShopBulkBuyVision:
         return self._cooking_vision
 
     @staticmethod
-    def _detect_card_footers(frame: np.ndarray) -> list[tuple[int, int, int, int]]:
+    def _detect_card_footers(frame: Frame) -> list[tuple[int, int, int, int]]:
         b = frame[:, :, 0].astype(np.int16)
         g = frame[:, :, 1].astype(np.int16)
         r = frame[:, :, 2].astype(np.int16)
@@ -166,7 +167,7 @@ class ShopBulkBuyVision:
         return footers
 
     def _score_roi_bgr(
-        self, roi: np.ndarray, scales: tuple[float, ...]
+        self, roi: Frame, scales: tuple[float, ...]
     ) -> dict[str, tuple[float, tuple[int, int], tuple[int, int]]]:
         """Return `{item_key: (best_score, center_xy_in_roi, (tw, th))}` using BGR matching."""
         rh, rw = roi.shape[:2]
@@ -195,7 +196,7 @@ class ShopBulkBuyVision:
             out[key] = (best_score, best_center, best_wh)
         return out
 
-    def find_item_card(self, frame: np.ndarray | None, item_key: str) -> CardMatch | None:
+    def find_item_card(self, frame: Frame | None, item_key: str) -> CardMatch | None:
         if (
             not self.ready
             or item_key not in self._templates
@@ -273,7 +274,7 @@ class ShopBulkBuyVision:
         )
 
     @staticmethod
-    def is_tab_underlined(frame: np.ndarray | None, tab_box: tuple[int, int, int, int]) -> bool:
+    def is_tab_underlined(frame: Frame | None, tab_box: tuple[int, int, int, int]) -> bool:
         """Check whether the cream active-tab indicator pill sits directly under `tab_box`."""
         if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] < 3:
             return False
@@ -293,7 +294,7 @@ class ShopBulkBuyVision:
 
     @staticmethod
     def _find_cream_dialog_bbox(
-        frame: np.ndarray | None,
+        frame: Frame | None,
         *,
         min_w: int = 450,
         max_w: int = 1050,
@@ -325,7 +326,7 @@ class ShopBulkBuyVision:
         return best_bbox
 
     @staticmethod
-    def _has_two_separated_buttons(frame: np.ndarray, bbox: tuple[int, int, int, int]) -> bool:
+    def _has_two_separated_buttons(frame: Frame, bbox: tuple[int, int, int, int]) -> bool:
         fh, fw_img = frame.shape[:2]
         x0, y0, mw, mh = bbox
         cancel_xy = (int(round(x0 + 0.313 * mw)), int(round(y0 + 0.902 * mh)))
@@ -356,7 +357,7 @@ class ShopBulkBuyVision:
         return gap_dark < 0.25
 
     @classmethod
-    def detect_unexpected_dialog_cancel(cls, frame: np.ndarray | None) -> tuple[int, int] | None:
+    def detect_unexpected_dialog_cancel(cls, frame: Frame | None) -> tuple[int, int] | None:
         """Detect a non-purchase cream dialog: returns left Cancel XY for 2-button modals, or (-1, -1)."""
         bbox = cls._find_cream_dialog_bbox(frame, min_w=380, max_w=1080, min_h=200, max_h=650)
         if bbox is None or frame is None:
@@ -367,7 +368,7 @@ class ShopBulkBuyVision:
         return (-1, -1)
 
     @classmethod
-    def detect_purchase_modal(cls, frame: np.ndarray | None) -> PurchaseModal | None:
+    def detect_purchase_modal(cls, frame: Frame | None) -> PurchaseModal | None:
         best_bbox = cls._find_cream_dialog_bbox(frame, min_w=450, max_w=1050, min_h=260, max_h=650)
         if best_bbox is None or frame is None:
             return None
@@ -459,7 +460,7 @@ class ShopBulkBuyVision:
         )
 
     @staticmethod
-    def is_slider_at_max(frame: np.ndarray | None, modal: PurchaseModal) -> bool:
+    def is_slider_at_max(frame: Frame | None, modal: PurchaseModal) -> bool:
         """Fail-closed check: require BOTH full yellow slider track AND greyed-out `[+]` button."""
         if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] < 3:
             return False
@@ -493,7 +494,7 @@ class ShopBulkBuyVision:
         )
         return plus_dark < 0.08 and plus_grey >= 0.15
 
-    def match_modal_preview(self, frame: np.ndarray | None, modal: PurchaseModal, item_key: str) -> bool:
+    def match_modal_preview(self, frame: Frame | None, modal: PurchaseModal, item_key: str) -> bool:
         """Strictly match left circular preview icon using BGR+alpha template matching."""
         if (
             not self.ready
@@ -542,7 +543,7 @@ class ShopBulkBuyVision:
 
     def validate_modal_for_item(
         self,
-        frame: np.ndarray | None,
+        frame: Frame | None,
         modal: PurchaseModal,
         item_key: str,
         runtime=None,
@@ -617,7 +618,7 @@ class ShopBulkBuyVision:
 
     def verify_modal_item(
         self,
-        frame: np.ndarray | None,
+        frame: Frame | None,
         modal: PurchaseModal,
         item_key: str,
         runtime=None,
@@ -626,7 +627,7 @@ class ShopBulkBuyVision:
         return ok
 
     @staticmethod
-    def is_reward_overlay(frame: np.ndarray | None, cooking_vision=None, runtime=None) -> bool:
+    def is_reward_overlay(frame: Frame | None, cooking_vision=None, runtime=None) -> bool:
         if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] < 3:
             return False
 
@@ -702,7 +703,7 @@ class ShopBulkBuyResult:
     stop_reason: str = ""
 
 
-def _frame_has_forbidden_text(runtime, frame: np.ndarray) -> bool:
+def _frame_has_forbidden_text(runtime, frame: Frame) -> bool:
     if runtime is None or not callable(getattr(runtime, "find_text", None)):
         return False
     return runtime.find_text(MODAL_FORBIDDEN_KEYWORDS, roi=(180, 70, 920, 580), frame=frame, ignore_case=True) is not None
@@ -711,10 +712,10 @@ def _frame_has_forbidden_text(runtime, frame: np.ndarray) -> bool:
 def _ensure_grocery_tab_active(
     runtime: Runtime,
     vision: ShopBulkBuyVision,
-    frame: np.ndarray,
+    frame: Frame,
     *,
     allow_switch: bool = True,
-) -> tuple[bool, np.ndarray, str]:
+) -> tuple[bool, Frame, str]:
     """Ensure the shop is specifically on the active Groceries (`杂货小物`) tab."""
     if not callable(getattr(runtime, "find_text", None)):
         return (any(vision.find_item_card(frame, k) is not None for k in ITEM_ORDER), frame, "")
@@ -740,7 +741,7 @@ def _ensure_grocery_tab_active(
     return (False, frame, "shop_not_found")
 
 
-def _cancel_if_safe(runtime: Runtime, vision: ShopBulkBuyVision, frame: np.ndarray | None) -> bool:
+def _cancel_if_safe(runtime: Runtime, vision: ShopBulkBuyVision, frame: Frame | None) -> bool:
     """Close only verified 2-button dialogs via their left Cancel button; never click single-button alerts."""
     if frame is None:
         return False
@@ -782,7 +783,7 @@ def run_shop_bulk_buy(
     items_cn = "、".join(ITEM_CN_NAME[k] for k in selected_items)
     runtime.log(f"商店批量购买食材已启动：将依次购买【{items_cn}】，每种循环 {loops} 次（单次拉满 10 份）。")
 
-    def _check_network(curr_frame: np.ndarray, *, recover_to_shop: bool = False) -> tuple[bool, np.ndarray, str]:
+    def _check_network(curr_frame: Frame, *, recover_to_shop: bool = False) -> tuple[bool, Frame, str]:
         if network_guard is None:
             return (True, curr_frame, "")
         net_res = network_guard.check_and_recover(runtime, curr_frame, require_visual_hint=True)

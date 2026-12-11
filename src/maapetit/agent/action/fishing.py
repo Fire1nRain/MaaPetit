@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from collections import Counter
 
+from maapetit.agent.img_types import Frame
 from maapetit.agent.bazaar_fishing_vision import (
     detect_bazaar_canal_fish,
     is_bazaar_canal_water,
@@ -55,7 +56,7 @@ from maapetit.agent.fishing_shared import (
     try_fallback_eat as _shared_try_fallback_eat,
     wait_for_bite as _shared_wait_for_bite,
 )
-from maapetit.agent.fishing_stats import FishingSessionTracker, try_bind_tracker_account
+from maapetit.agent.fishing_stats import FishingSessionTracker
 from maapetit.agent.network_recovery import NetworkReconnectGuard
 from maapetit.agent.fishing_stop import (
     FishingStopController,
@@ -88,6 +89,7 @@ from maapetit.agent.fishing_vision import (
     set_left_hold as _set_left_hold,
 )
 from maapetit.agent.food_vision import FoodVision, dismiss_overeat_confirm, perform_safe_eat
+from maapetit.agent.navigation.controller import ForegroundInput
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import active_clock, task_time
 
@@ -103,14 +105,14 @@ class FishingAction(BaseFishingAction):
         cls,
         runtime: Runtime,
         food_vision: FoodVision,
-        ref_frame,
+        ref_frame: Frame,
         *,
         auto_eat: bool,
         exhausted_recoveries: int,
         reason: str,
-        fishing_vision: FishingVision | None = None,
-        adapter=None,
-        dialogue_detector=None,
+        fishing_vision: FishingVision,
+        adapter: ForegroundInput,
+        dialogue_detector: DialogueDetector,
     ) -> tuple[bool, bool, int]:
         """Attempt one fallback `[Z]` eat after a stamina toast.
 
@@ -147,8 +149,11 @@ class FishingAction(BaseFishingAction):
         auto_eat = bool(params.get("auto_eat", True))
         auto_aim = bool(params.get("auto_aim", True))
         record_harvest = bool(params.get("record_harvest", True))
-        auto_claim_footprints = bool(params.get("auto_claim_footprints", False))
-        footprints_vision = CollectionAssistVision() if auto_claim_footprints else None
+        footprints_vision = (
+            CollectionAssistVision()
+            if bool(params.get("auto_claim_footprints", False))
+            else None
+        )
         footprints_state = HudFootprintsClaimState()
         raw_quality = normalize_fish_target_quality(params.get("target_quality", "all"))
         # Stationary fishing supports gold prioritization without stalling at freshwater ponds.
@@ -167,7 +172,7 @@ class FishingAction(BaseFishingAction):
         eat_note = " + 零饥饿自动吃食物" if (auto_eat and food_vision.ready) else ""
         fp_note = (
             " + 自动领足迹"
-            if (auto_claim_footprints and footprints_vision is not None and footprints_vision.ready)
+            if (footprints_vision is not None and footprints_vision.ready)
             else ""
         )
         runtime.log(
@@ -189,7 +194,7 @@ class FishingAction(BaseFishingAction):
         startup_sampled = False
         stop_reason = ""
         network_error_reason = ""
-        network_guard = NetworkReconnectGuard.from_context(getattr(runtime, "context", context), params=params)
+        network_guard = NetworkReconnectGuard.from_context(context, params=params)
         harvest_counts: Counter[str] = Counter()
         stats_tracker = FishingSessionTracker(
             "spot",
@@ -197,7 +202,7 @@ class FishingAction(BaseFishingAction):
             meta={"auto_aim": aim_enabled, "target_quality": target_quality},
             clock=active_clock(),
         )
-        try_bind_tracker_account(stats_tracker, runtime)
+        stats_tracker.try_detect_account(runtime)
         max_loop_guards = max_casts * 2 + 8
         loop_steps = 0
         post_eat_hunger_grace_until = -1e9
@@ -271,7 +276,7 @@ class FishingAction(BaseFishingAction):
                     or has_fishing_blocking_popup_cue(pre_frame)
                 ):
                     cleared, refreshed = dismiss_fishing_blocking_popup(runtime, pre_frame)
-                    if cleared and refreshed is not None:
+                    if cleared:
                         pre_frame = refreshed
 
                 # On first idle cast, auto-switch to fishing rod if another tool is equipped.
@@ -279,7 +284,7 @@ class FishingAction(BaseFishingAction):
                     if not ensure_fishing_rod_equipped(runtime, adapter, vision, frame=pre_frame):
                         return False
                     pre_frame = runtime.capture()
-                    if auto_claim_footprints and footprints_vision is not None and not runtime.stopped:
+                    if footprints_vision is not None and not runtime.stopped:
                         fp_res = maybe_claim_hud_footprints(
                             runtime,
                             pre_frame,
@@ -312,8 +317,7 @@ class FishingAction(BaseFishingAction):
                                 pre_eat_ready_fn=make_pre_eat_ready_fn(vision, dialogue_detector=detector),
                                 pre_eat_settle_s=0.12,
                             )
-                            if after_eat is not None:
-                                pre_frame = after_eat
+                            pre_frame = after_eat
                             if ate_ok:
                                 post_eat_hunger_grace_until = task_time.monotonic() + 5.0
                                 if eaten_now > 0:
@@ -407,7 +411,7 @@ class FishingAction(BaseFishingAction):
                         used_coastal_detector = False
                         used_bazaar_detector = False
 
-                        def _detect_stationary_fish(frame):
+                        def _detect_stationary_fish(frame: Frame):
                             nonlocal used_coastal_detector, used_bazaar_detector
                             bazaar_water = segment_bazaar_canal(frame)
                             if is_bazaar_canal_water(frame, water_mask=bazaar_water):
@@ -449,7 +453,7 @@ class FishingAction(BaseFishingAction):
                             cont, ate_ok, exhausted_recoveries = self._try_fallback_eat(
                                 runtime,
                                 food_vision,
-                                aim_res.frame,
+                                aim_res.frame if aim_res.frame is not None else pre_frame,
                                 auto_eat=auto_eat,
                                 exhausted_recoveries=exhausted_recoveries,
                                 reason="检测到角色没有力气无法继续抛竿",
@@ -502,7 +506,7 @@ class FishingAction(BaseFishingAction):
                         cont, ate_ok, exhausted_recoveries = self._try_fallback_eat(
                             runtime,
                             food_vision,
-                            confirm.frame,
+                            confirm.frame if confirm.frame is not None else pre_frame,
                             auto_eat=auto_eat,
                             exhausted_recoveries=exhausted_recoveries,
                             reason="检测到角色没有力气无法继续抛竿",
@@ -570,7 +574,7 @@ class FishingAction(BaseFishingAction):
                     cont, ate_ok, exhausted_recoveries = self._try_fallback_eat(
                         runtime,
                         food_vision,
-                        bite_res.frame,
+                        bite_res.frame if bite_res.frame is not None else pre_frame,
                         auto_eat=auto_eat,
                         exhausted_recoveries=exhausted_recoveries,
                         reason="检测到角色没有力气无法抛竿",
@@ -610,7 +614,7 @@ class FishingAction(BaseFishingAction):
                 reel_outcome = "new_catch" if early_dialogue else "timeout"
                 red_pauses = 0
                 dialogue_catch_frame = frame if early_dialogue else None
-                toast_catch_frames: tuple = ()
+                toast_catch_frames: tuple[Frame, ...] = ()
                 if bite_hit is not None:
                     runtime.log(
                         f"第 {idx} 竿检测到咬钩图标（scale={bite_hit.scale:.2f}, cc={bite_hit.cc_score:.2f}, sq={bite_hit.sq_score:.2f}），按住左键收线。",
@@ -666,7 +670,7 @@ class FishingAction(BaseFishingAction):
                             return False
                     continue
 
-                cast_is_gold = bool(cast_aim_res is not None and getattr(cast_aim_res, "target_is_gold", False))
+                cast_is_gold = bool(cast_aim_res is not None and cast_aim_res.target_is_gold)
 
                 # ── Stage 4: Settle / dismiss new-catch dialogue & record harvest ──
                 if reel_outcome in ("new_catch", "caught"):
@@ -697,8 +701,7 @@ class FishingAction(BaseFishingAction):
                             catch_rarity=catch_rarity,
                             catch_badge_bgr=catch_badge_bgr,
                         )
-                        try_bind_tracker_account(
-                            stats_tracker,
+                        stats_tracker.try_detect_account(
                             runtime,
                             frame=toast_catch_frames[0] if toast_catch_frames else (dialogue_catch_frame if settled.last_catch_new else None),
                         )
@@ -741,7 +744,6 @@ class FishingAction(BaseFishingAction):
                 runtime.sleep(0.55 if (reel_outcome == "caught" and record_harvest) else 0.65)
                 if (
                     reel_outcome == "caught"
-                    and auto_claim_footprints
                     and footprints_vision is not None
                     and not runtime.stopped
                 ):

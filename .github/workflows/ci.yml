@@ -39,6 +39,7 @@ jobs:
               - 'src/**'
               - 'tests/**'
               - 'scripts/**'
+              - '.github/scripts/**'
               - 'tasks/**'
               - 'options/**'
               - 'resource/**'
@@ -128,6 +129,8 @@ jobs:
           cache-dependency-glob: uv.lock
       - name: Sync locked Python environment
         run: uv sync --frozen
+      - name: Run ty type check
+        run: uv run --frozen ty check
       - name: Run Python unit tests
         run: uv run --frozen pytest -v
 

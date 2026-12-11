@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+import math
 from pathlib import Path
 import time as wall_time
 from typing import Any, Protocol
@@ -18,6 +19,7 @@ import cv2
 import numpy as np
 
 from maapetit.agent.daily.runtime import RESOURCE
+from maapetit.agent.img_types import Frame
 
 # Calibrated 1280x720 ROIs for 足迹手册 (Loomi Footprints).
 FOOTPRINTS_HEADER_ROI = (30, 15, 260, 75)
@@ -85,6 +87,12 @@ ENCYCLOPEDIA_CATEGORY_KEYWORDS = ("生物", "植物", "杂物", "家具", "服�
 ENCYCLOPEDIA_SETTLE_CONFIRM_ROI = (860, 610, 360, 100)
 ENCYCLOPEDIA_SETTLE_TEXT_ROI = (260, 180, 760, 260)
 ENCYCLOPEDIA_SETTLE_KEYWORDS = ("新的万象记录", "万象记录", "稀有记录")
+# Per-record breakdown screen ("总计收藏值" / "下一个" / top-right "Esc 跳过").
+ENCYCLOPEDIA_SETTLE_SKIP_ROI = (1080, 0, 200, 90)
+ENCYCLOPEDIA_SETTLE_SKIP_KEYWORDS = ("跳过", "Skip")
+ENCYCLOPEDIA_SETTLE_SKIP_PT = (1195, 34)
+ENCYCLOPEDIA_SETTLE_CARD_ROI = (500, 350, 380, 260)
+ENCYCLOPEDIA_SETTLE_CARD_KEYWORDS = ("总计收藏值", "下一个")
 
 # Shared reward overlay detection.
 REWARD_POPUP_PROMPT_KEYWORDS = ("点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击继续")
@@ -101,8 +109,8 @@ _ORANGE_BADGE_UPPER = np.array([20, 255, 255], dtype=np.uint8)
 _ORANGE_JUMP_LOWER = np.array([3, 150, 180], dtype=np.uint8)
 _ORANGE_JUMP_UPPER = np.array([16, 255, 255], dtype=np.uint8)
 
-_BadgeCore = tuple[int, int, np.ndarray]
-_BadgeVariant = tuple[int, int, np.ndarray, np.ndarray, np.ndarray, int]
+_BadgeCore = tuple[int, int, Frame]
+_BadgeVariant = tuple[int, int, Frame, Frame, Frame, int]
 _BADGE_MATCHER_CACHE: dict[
     tuple[int, tuple[int, ...], int, int],
     tuple[tuple[_BadgeCore, ...], tuple[_BadgeVariant, ...]],
@@ -110,7 +118,7 @@ _BADGE_MATCHER_CACHE: dict[
 
 
 def _get_badge_matcher(
-    tpl: np.ndarray,
+    tpl: Frame,
 ) -> tuple[tuple[_BadgeCore, ...], tuple[_BadgeVariant, ...]]:
     """Build cached corner-free core templates and circular-masked 16:9 / 16:10 badge variants.
 
@@ -189,8 +197,8 @@ def filter_badges_in_roi(
 
 
 def find_gift_badges_roi(
-    frame: np.ndarray | None,
-    tpl: np.ndarray | None,
+    frame: Frame | None,
+    tpl: Frame | None,
     roi: tuple[int, int, int, int],
     *,
     threshold: float = 0.76,
@@ -307,7 +315,7 @@ def find_gift_badges_roi(
     return deduped
 
 
-def has_orange_jump_btn(frame: np.ndarray | None, roi: tuple[int, int, int, int]) -> bool:
+def has_orange_jump_btn(frame: Frame | None, roi: tuple[int, int, int, int]) -> bool:
     """Detect the floating orange gift jump arrow on the right edge of 足迹手册."""
     if frame is None or frame.ndim != 3:
         return False
@@ -319,7 +327,7 @@ def has_orange_jump_btn(frame: np.ndarray | None, roi: tuple[int, int, int, int]
     return int(cv2.countNonZero(mask)) >= 220
 
 
-def frame_changed(prev: np.ndarray | None, curr: np.ndarray, roi: tuple[int, int, int, int]) -> bool:
+def frame_changed(prev: Frame | None, curr: Frame, roi: tuple[int, int, int, int]) -> bool:
     if prev is None or prev.shape != curr.shape:
         return True
     rx, ry, rw, rh = roi
@@ -332,7 +340,7 @@ def encyclopedia_main_target(bx: int, by: int) -> tuple[str, int, int]:
     best: tuple[float, str, int, int] | None = None
     for name, cx, cy in ENCYCLOPEDIA_MAIN_TARGETS:
         if cx <= bx + 18 and cy >= by - 18:
-            dist = ((bx - cx) ** 2 + (by - cy) ** 2) ** 0.5
+            dist = math.hypot(bx - cx, by - cy)
             if dist <= 150.0 and (best is None or dist < best[0]):
                 best = (dist, name, cx, cy)
     if best is not None:
@@ -340,7 +348,7 @@ def encyclopedia_main_target(bx: int, by: int) -> tuple[str, int, int]:
     return ("分类", max(40, bx - 46), min(680, by + 30))
 
 
-def is_encyclopedia_bar_expanded(frame: np.ndarray | None) -> bool:
+def is_encyclopedia_bar_expanded(frame: Frame | None) -> bool:
     """Expanded bottom milestone progress bar fills (380..1160, 640..688) with dark brown."""
     if frame is None or frame.ndim != 3 or frame.shape[0] < 688 or frame.shape[1] < 1160:
         return False
@@ -348,7 +356,7 @@ def is_encyclopedia_bar_expanded(frame: np.ndarray | None) -> bool:
     return float(np.mean(hsv[:, :, 2] < 95)) >= 0.55
 
 
-def is_encyclopedia_top_tab_selected(frame: np.ndarray | None, tab_x: int) -> bool:
+def is_encyclopedia_top_tab_selected(frame: Frame | None, tab_x: int) -> bool:
     """Selected top sub-tab circle shows bright yellow in its lower half (y=45..63)."""
     if frame is None or frame.ndim != 3 or frame.shape[0] < 63:
         return False
@@ -407,7 +415,7 @@ class ClaimOCRRuntime(Protocol):
         /,
         *,
         roi: tuple[int, int, int, int] = ...,
-        frame: np.ndarray | None = ...,
+        frame: Frame | None = ...,
         exact: bool = ...,
     ) -> OCRHitLike | None: ...
 
@@ -416,28 +424,49 @@ class _ReleaseAdapter(Protocol):
     def release(self) -> object: ...
 
 
+class _HudClaimRuntime(ClaimOCRRuntime, Protocol):
+    @property
+    def stopped(self) -> bool: ...
+    def capture(self) -> Frame: ...
+    def click(self, x: int, y: int, /, *, post_delay: float = ...) -> object: ...
+    def press_key(self, key: int | str, /, *, post_delay: float = ...) -> object: ...
+    def wait_for_text(
+        self,
+        patterns: str | Sequence[str],
+        /,
+        *,
+        roi: tuple[int, int, int, int] = ...,
+        timeout: float = ...,
+    ) -> OCRHitLike | None: ...
+    def log(self, text: str, /, *, detail: bool = ...) -> object: ...
+    def _use_background_input(self) -> bool: ...
+
+
 @dataclass(frozen=True)
 class _ClaimDriver:
     """Immutable I/O facade unifying direct `Runtime` calls and injected resident-assist callbacks."""
 
     runtime: ClaimOCRRuntime
-    _capture: Callable[[], np.ndarray | None]
+    _capture: Callable[[], Frame | None]
     _click: Callable[[int, int, float], bool]
     _scroll: Callable[[int, int, int, int, float], bool] | None
     _swipe: Callable[[int, int, int, int, int, float], bool]
     _sleep: Callable[[float], bool]
     _now: Callable[[], float]
     _stopped: Callable[[], bool]
+    _press_key: Callable[[int, float], bool] | None = None
+    _use_bg: Callable[[], bool] | None = None
 
     @classmethod
     def from_runtime(
         cls,
         runtime: ClaimOCRRuntime,
         *,
-        capture_fn: Callable[[], np.ndarray | None] | None = None,
+        capture_fn: Callable[[], Frame | None] | None = None,
         click_fn: Callable[[int, int, float], bool] | None = None,
         scroll_fn: Callable[[int, int, int, int, float], bool] | None = None,
         swipe_fn: Callable[[int, int, int, int, int, float], bool] | None = None,
+        press_key_fn: Callable[[int, float], bool] | None = None,
         sleep_fn: Callable[[float], bool] | None = None,
         now_fn: Callable[[], float] | None = None,
         is_stopped: Callable[[], bool] | None = None,
@@ -461,6 +490,13 @@ class _ClaimDriver:
                 )
             )
         )
+        pkey = press_key_fn
+        use_bg: Callable[[], bool] | None = None
+        if pkey is None and hasattr(rt, "press_key"):
+            pkey = lambda key, d: bool(rt.press_key(key, post_delay=d))
+            bg_fn = getattr(rt, "_use_background_input", None)
+            if callable(bg_fn):
+                use_bg = lambda: bool(bg_fn())
         if sleep_fn is not None:
             slp = sleep_fn
         elif hasattr(rt, "sleep"):
@@ -476,9 +512,19 @@ class _ClaimDriver:
             _sleep=slp,
             _now=now_fn or wall_time.monotonic,
             _stopped=is_stopped or (lambda: bool(rt.stopped)),
+            _press_key=pkey,
+            _use_bg=use_bg,
         )
 
-    def capture(self) -> np.ndarray | None:
+    @property
+    def can_press_key(self) -> bool:
+        return self._press_key is not None
+
+    @property
+    def use_background_input(self) -> bool:
+        return bool(self._use_bg()) if self._use_bg is not None else False
+
+    def capture(self) -> Frame | None:
         return self._capture()
 
     def click(self, x: int, y: int, delay: float) -> bool:
@@ -487,6 +533,11 @@ class _ClaimDriver:
     def click_box(self, box: tuple[int, int, int, int], delay: float) -> bool:
         x, y, w, h = box
         return self.click(x + w // 2, y + h // 2, delay)
+
+    def press_key(self, key: int, delay: float) -> bool:
+        if self._press_key is None:
+            return False
+        return bool(self._press_key(int(key), delay))
 
     def scroll_viewport(self, spec: _ScrollSpec) -> None:
         scrolled = False
@@ -524,7 +575,7 @@ class _ClaimDriver:
         patterns: str | Sequence[str],
         *,
         roi: tuple[int, int, int, int],
-        frame: np.ndarray | None,
+        frame: Frame | None,
         exact: bool = False,
     ) -> OCRHitLike | None:
         return self.runtime.find_text(patterns, roi=roi, frame=frame, exact=exact)
@@ -536,7 +587,7 @@ class _ClaimDriver:
 
 
 @lru_cache(maxsize=32)
-def _load_bgr_cached(resolved_path: str) -> np.ndarray | None:
+def _load_bgr_cached(resolved_path: str) -> Frame | None:
     path = Path(resolved_path)
     if not path.is_file():
         return None
@@ -548,7 +599,7 @@ def _load_bgr_cached(resolved_path: str) -> np.ndarray | None:
     return arr
 
 
-def load_resource_bgr(rel_path: str, *, base_dir: Path | None = None) -> np.ndarray | None:
+def load_resource_bgr(rel_path: str, *, base_dir: Path | None = None) -> Frame | None:
     """Load and cache a read-only BGR template from `resource/image/<rel_path>` (or `base_dir`)."""
     root = (RESOURCE / "image") if base_dir is None else base_dir
     return _load_bgr_cached(str((root / rel_path).resolve()))
@@ -573,7 +624,7 @@ class CollectionAssistVision:
         self._image_root = image_root
         self._badge_tpl = self._load_bgr("gift_badge.png")
 
-    def _load_bgr(self, filename: str) -> np.ndarray | None:
+    def _load_bgr(self, filename: str) -> Frame | None:
         return load_resource_bgr(filename, base_dir=self._image_root)
 
     @property
@@ -581,16 +632,16 @@ class CollectionAssistVision:
         return self._badge_tpl is not None
 
     @property
-    def badge_template(self) -> np.ndarray | None:
+    def badge_template(self) -> Frame | None:
         return self._badge_tpl
 
-    def scan_gift_badges(self, frame: np.ndarray | None, *, threshold: float = 0.76) -> list[tuple[int, int]]:
+    def scan_gift_badges(self, frame: Frame | None, *, threshold: float = 0.76) -> list[tuple[int, int]]:
         """Run a single deduplicated orange gift-badge scan across the shared UI union ROI."""
         return find_gift_badges_roi(frame, self._badge_tpl, BADGE_SCAN_ROI, threshold=threshold)
 
     def has_footprints_cue(
         self,
-        frame: np.ndarray | None,
+        frame: Frame | None,
         *,
         badges: list[tuple[int, int]] | None = None,
     ) -> bool:
@@ -612,7 +663,7 @@ class CollectionAssistVision:
 
     def has_encyclopedia_cue(
         self,
-        frame: np.ndarray | None,
+        frame: Frame | None,
         *,
         badges: list[tuple[int, int]] | None = None,
     ) -> bool:
@@ -631,7 +682,7 @@ class CollectionAssistVision:
         )
 
     @staticmethod
-    def header_signature(frame: np.ndarray | None, roi: tuple[int, int, int, int]) -> np.ndarray | None:
+    def header_signature(frame: Frame | None, roi: tuple[int, int, int, int]) -> Frame | None:
         if frame is None or frame.ndim != 3:
             return None
         rx, ry, rw, rh = roi
@@ -641,13 +692,13 @@ class CollectionAssistVision:
         return cv2.resize(gray, (32, 12), interpolation=cv2.INTER_AREA).astype(np.int16)
 
     @staticmethod
-    def sig_changed(prev: np.ndarray | None, curr: np.ndarray | None) -> bool:
+    def sig_changed(prev: Frame | None, curr: Frame | None) -> bool:
         if prev is None or curr is None:
             return True
         return float(np.abs(prev - curr).mean()) >= 4.0
 
 
-def has_reward_popup(runtime: ClaimOCRRuntime, frame: np.ndarray | None, *, include_title: bool = True) -> bool:
+def has_reward_popup(runtime: ClaimOCRRuntime, frame: Frame | None, *, include_title: bool = True) -> bool:
     """Detect modal reward overlays strictly in centered prompt/title zones."""
     if frame is None:
         return False
@@ -686,7 +737,7 @@ def dismiss_reward_popup(
     screen_anchor: tuple[str, ...],
     anchor_roi: tuple[int, int, int, int],
     *,
-    capture_fn: Callable[[], np.ndarray | None] | None = None,
+    capture_fn: Callable[[], Frame | None] | None = None,
     click_fn: Callable[[int, int, float], bool] | None = None,
     is_stopped: Callable[[], bool] | None = None,
 ) -> bool:
@@ -719,7 +770,7 @@ def _dismiss_encyclopedia_reward(driver: _ClaimDriver) -> bool:
 def dismiss_encyclopedia_reward(
     runtime: Any,
     *,
-    capture_fn: Callable[[], np.ndarray | None] | None = None,
+    capture_fn: Callable[[], Frame | None] | None = None,
     click_fn: Callable[[int, int, float], bool] | None = None,
     is_stopped: Callable[[], bool] | None = None,
 ) -> bool:
@@ -735,12 +786,12 @@ def dismiss_encyclopedia_reward(
 
 def _wait_daily_orbit_badge(
     driver: _ClaimDriver,
-    badge_tpl: np.ndarray | None,
+    badge_tpl: Frame | None,
     *,
     max_wait: float = 4.5,
-) -> tuple[np.ndarray | None, list[tuple[int, int]]]:
+) -> tuple[Frame | None, list[tuple[int, int]]]:
     deadline = driver.now() + max_wait
-    prev_frame: np.ndarray | None = None
+    prev_frame: Frame | None = None
     quiet_polls = 0
     frame = driver.capture()
     while not driver.stopped() and frame is not None:
@@ -770,14 +821,14 @@ def _wait_daily_orbit_badge(
 
 def wait_daily_orbit_badge(
     runtime: Any,
-    badge_tpl: np.ndarray | None,
+    badge_tpl: Frame | None,
     *,
     max_wait: float = 4.5,
-    capture_fn: Callable[[], np.ndarray | None] | None = None,
+    capture_fn: Callable[[], Frame | None] | None = None,
     sleep_fn: Callable[[float], bool] | None = None,
     now_fn: Callable[[], float] | None = None,
     is_stopped: Callable[[], bool] | None = None,
-) -> tuple[np.ndarray | None, list[tuple[int, int]]]:
+) -> tuple[Frame | None, list[tuple[int, int]]]:
     """Wait for unread-distance and orbit fill animations on 「每日」 to settle and yield the reward badge."""
     driver = _ClaimDriver.from_runtime(
         runtime,
@@ -791,7 +842,7 @@ def wait_daily_orbit_badge(
 
 def _claim_footprints_daily_orbit(
     driver: _ClaimDriver,
-    badge_tpl: np.ndarray | None,
+    badge_tpl: Frame | None,
     *,
     only_if_badged: bool = False,
 ) -> int:
@@ -846,10 +897,10 @@ def _claim_footprints_daily_orbit(
 
 def claim_footprints_daily_orbit(
     runtime: Any,
-    badge_tpl: np.ndarray | None,
+    badge_tpl: Frame | None,
     *,
     only_if_badged: bool = False,
-    capture_fn: Callable[[], np.ndarray | None] | None = None,
+    capture_fn: Callable[[], Frame | None] | None = None,
     click_fn: Callable[[int, int, float], bool] | None = None,
     sleep_fn: Callable[[float], bool] | None = None,
     now_fn: Callable[[], float] | None = None,
@@ -869,7 +920,7 @@ def claim_footprints_daily_orbit(
 
 def _claim_footprints_current_page(
     driver: _ClaimDriver,
-    badge_tpl: np.ndarray | None,
+    badge_tpl: Frame | None,
     *,
     resident_mode: bool = False,
     max_rounds: int = 40,
@@ -895,8 +946,8 @@ def _claim_footprints_current_page(
     consecutive_jumps = 0
     scroll_steps = 0
     just_scrolled = False
-    last_jump_frame: np.ndarray | None = None
-    last_scroll_frame: np.ndarray | None = None
+    last_jump_frame: Frame | None = None
+    last_scroll_frame: Frame | None = None
     tried_badges: list[tuple[int, int]] = []
 
     for _ in range(max_rounds):
@@ -987,11 +1038,11 @@ def _claim_footprints_current_page(
 
 def claim_footprints_current_page(
     runtime: Any,
-    badge_tpl: np.ndarray | None,
+    badge_tpl: Frame | None,
     *,
     resident_mode: bool = False,
     max_rounds: int = 40,
-    capture_fn: Callable[[], np.ndarray | None] | None = None,
+    capture_fn: Callable[[], Frame | None] | None = None,
     click_fn: Callable[[int, int, float], bool] | None = None,
     scroll_fn: Callable[[int, int, int, int, float], bool] | None = None,
     swipe_fn: Callable[[int, int, int, int, int, float], bool] | None = None,
@@ -1025,28 +1076,28 @@ def claim_footprints_current_page(
     )
 
 
-def _encyclopedia_header_text(runtime: ClaimOCRRuntime, frame: np.ndarray | None) -> str | None:
+def _encyclopedia_header_text(runtime: ClaimOCRRuntime, frame: Frame | None) -> str | None:
     if frame is None:
         return None
     hit = runtime.find_text("万象收藏", roi=ENCYCLOPEDIA_HEADER_ROI, frame=frame)
     if hit is None:
         return None
-    return str(getattr(hit, "text", "") or "")
+    return hit.text
 
 
-def is_encyclopedia_main_header(runtime: ClaimOCRRuntime, frame: np.ndarray | None) -> bool:
+def is_encyclopedia_main_header(runtime: ClaimOCRRuntime, frame: Frame | None) -> bool:
     """Return True only on the 万象收藏 main desk header (never on the 万象收藏值 sub-page)."""
     text = _encyclopedia_header_text(runtime, frame)
     return text is not None and "收藏值" not in text
 
 
-def is_encyclopedia_value_header(runtime: ClaimOCRRuntime, frame: np.ndarray | None) -> bool:
+def is_encyclopedia_value_header(runtime: ClaimOCRRuntime, frame: Frame | None) -> bool:
     """Return True on the 万象收藏值 milestone sub-page header."""
     text = _encyclopedia_header_text(runtime, frame)
     return text is not None and "收藏值" in text
 
 
-def _frame_animating(prev: np.ndarray | None, curr: np.ndarray) -> bool:
+def _frame_animating(prev: Frame | None, curr: Frame) -> bool:
     """Detect full-screen transitions or localized progress-bar animations on settlement screens."""
     if prev is None or prev.shape != curr.shape:
         return True
@@ -1064,19 +1115,72 @@ def _frame_animating(prev: np.ndarray | None, curr: np.ndarray) -> bool:
     return int(np.count_nonzero(max_ch > 20)) >= 150
 
 
-def _find_encyclopedia_settle_confirm(runtime: ClaimOCRRuntime, frame: np.ndarray | None) -> OCRHitLike | None:
+def _find_encyclopedia_settle_confirm(runtime: ClaimOCRRuntime, frame: Frame | None) -> OCRHitLike | None:
     if frame is None or frame.ndim != 3:
         return None
     confirm_roi = _right_anchored_roi(frame, ENCYCLOPEDIA_SETTLE_CONFIRM_ROI)
     return runtime.find_text("确认", roi=confirm_roi, frame=frame, exact=True)
 
 
-def _settle_encyclopedia_value_intro(driver: _ClaimDriver, *, max_wait: float = 15.0) -> np.ndarray | None:
-    """Wait through the new-record tally splash & breakdown 「确认」 screen until 万象收藏值 is ready."""
+def _find_encyclopedia_settle_skip(runtime: ClaimOCRRuntime, frame: Frame | None) -> OCRHitLike | None:
+    if frame is None or frame.ndim != 3:
+        return None
+    skip_roi = _right_anchored_roi(frame, ENCYCLOPEDIA_SETTLE_SKIP_ROI)
+    return runtime.find_text(ENCYCLOPEDIA_SETTLE_SKIP_KEYWORDS, roi=skip_roi, frame=frame)
+
+
+def _find_encyclopedia_settle_card(runtime: ClaimOCRRuntime, frame: Frame | None) -> OCRHitLike | None:
+    if frame is None or frame.ndim != 3:
+        return None
+    card_roi = _center_anchored_roi(frame, ENCYCLOPEDIA_SETTLE_CARD_ROI)
+    return runtime.find_text(ENCYCLOPEDIA_SETTLE_CARD_KEYWORDS, roi=card_roi, frame=frame)
+
+
+def _skip_encyclopedia_settle_record(
+    driver: _ClaimDriver,
+    frame: Frame,
+    *,
+    skip_hit: OCRHitLike | None,
+    card_hit: OCRHitLike | None,
+    attempt: int,
+) -> str:
+    """Skip the per-record breakdown screen via Esc or top-right 「跳过」 button."""
+    prefer_esc = driver.can_press_key and not driver.use_background_input
+    if prefer_esc:
+        if attempt % 2 == 0 and driver.press_key(27, 0.85):
+            return "按 Esc "
+        if skip_hit is not None:
+            driver.click_box(skip_hit.box, 0.85)
+            return "点击「跳过」"
+        if attempt >= 3 and card_hit is not None and "下一个" in card_hit.text:
+            driver.click_box(card_hit.box, 0.85)
+            return "点击「下一个」"
+        sx, sy = _right_anchored_point(frame, ENCYCLOPEDIA_SETTLE_SKIP_PT)
+        driver.click(sx, sy, 0.85)
+        return "点击右上角跳过区域"
+
+    # Background mode or callers without key-input support: prefer clicking 「跳过」 directly.
+    if skip_hit is not None and (not driver.can_press_key or attempt % 2 == 0):
+        driver.click_box(skip_hit.box, 0.85)
+        return "点击「跳过」"
+    if driver.can_press_key and driver.press_key(27, 0.85):
+        return "按 Esc "
+    if card_hit is not None and "下一个" in card_hit.text and attempt >= 2:
+        driver.click_box(card_hit.box, 0.85)
+        return "点击「下一个」"
+    sx, sy = _right_anchored_point(frame, ENCYCLOPEDIA_SETTLE_SKIP_PT)
+    driver.click(sx, sy, 0.85)
+    return "点击右上角跳过区域"
+
+
+def _settle_encyclopedia_value_intro(driver: _ClaimDriver, *, max_wait: float = 15.0) -> Frame | None:
+    """Advance through new-record tally splash, per-record 「跳过」 cards, and 「确认」 until 万象收藏值 is ready."""
     deadline = driver.now() + max_wait
-    prev_frame: np.ndarray | None = None
+    prev_frame: Frame | None = None
     quiet_polls = 0
-    splash_static_polls = 0
+    splash_polls = 0
+    splash_clicks = 0
+    skip_attempts = 0
     confirm_clicks = 0
 
     frame = driver.capture()
@@ -1087,7 +1191,7 @@ def _settle_encyclopedia_value_intro(driver: _ClaimDriver, *, max_wait: float = 
             _dismiss_encyclopedia_reward(driver)
             prev_frame = None
             quiet_polls = 0
-            splash_static_polls = 0
+            splash_polls = 0
             frame = driver.capture()
             continue
 
@@ -1098,35 +1202,57 @@ def _settle_encyclopedia_value_intro(driver: _ClaimDriver, *, max_wait: float = 
             driver.log("检测到万象收藏值新增记录结算界面，已自动点击「确认」。", detail=True)
             prev_frame = None
             quiet_polls = 0
-            splash_static_polls = 0
+            splash_polls = 0
             frame = driver.capture()
             continue
 
-        animating = prev_frame is not None and _frame_animating(prev_frame, frame)
+        skip_hit = _find_encyclopedia_settle_skip(driver.runtime, frame)
+        card_hit = None if skip_hit is not None else _find_encyclopedia_settle_card(driver.runtime, frame)
+        if (skip_hit is not None or card_hit is not None) and skip_attempts < 6:
+            mode = _skip_encyclopedia_settle_record(
+                driver,
+                frame,
+                skip_hit=skip_hit,
+                card_hit=card_hit,
+                attempt=skip_attempts,
+            )
+            skip_attempts += 1
+            driver.log(f"检测到万象收藏值单条记录结算界面，已自动{mode}跳过。", detail=True)
+            prev_frame = None
+            quiet_polls = 0
+            splash_polls = 0
+            frame = driver.capture()
+            continue
+
+        splash_roi = _center_anchored_roi(frame, ENCYCLOPEDIA_SETTLE_TEXT_ROI)
         splash_hit = driver.find_text(
             ENCYCLOPEDIA_SETTLE_KEYWORDS,
-            roi=ENCYCLOPEDIA_SETTLE_TEXT_ROI,
+            roi=splash_roi,
             frame=frame,
         )
         if splash_hit is not None:
             quiet_polls = 0
-            if animating:
-                splash_static_polls = 0
-            else:
-                splash_static_polls += 1
-                if splash_static_polls >= 5:
-                    fh, fw = frame.shape[:2]
-                    driver.click(fw // 2, min(fh - 40, 660), 0.7)
-                    splash_static_polls = 0
-                    prev_frame = None
-                    frame = driver.capture()
-                    continue
-        elif animating or prev_frame is None:
-            quiet_polls = 0
+            # The splash screen displays continuously glowing stars/particles at the bottom,
+            # so advance after brief dwell instead of waiting for full-screen pixel stillness.
+            splash_polls += 1
+            if splash_polls >= 3 and splash_clicks < 6:
+                fh, fw = frame.shape[:2]
+                driver.click(fw // 2, min(fh - 40, 660), 0.75)
+                splash_clicks += 1
+                splash_polls = 0
+                driver.log("检测到万象收藏值新增记录提示界面，已自动点击继续。", detail=True)
+                prev_frame = None
+                frame = driver.capture()
+                continue
         else:
-            quiet_polls += 1
-            if quiet_polls >= 4:
-                return frame
+            splash_polls = 0
+            animating = prev_frame is not None and _frame_animating(prev_frame, frame)
+            if animating or prev_frame is None:
+                quiet_polls = 0
+            else:
+                quiet_polls += 1
+                if quiet_polls >= 4:
+                    return frame
 
         if driver.now() >= deadline:
             return frame
@@ -1143,7 +1269,9 @@ def _return_to_encyclopedia_main(
     return_delay: float = 0.8,
     handle_settle_confirm: bool = False,
 ) -> None:
-    for _ in range(3):
+    esc_tried = False
+    skip_attempts = 0
+    for _ in range(4):
         if driver.stopped():
             break
         frame = driver.capture()
@@ -1158,19 +1286,39 @@ def _return_to_encyclopedia_main(
                 if confirm_hit is not None:
                     driver.click_box(confirm_hit.box, 0.9)
                     continue
-        driver.click(ENCYCLOPEDIA_RETURN_PT[0], ENCYCLOPEDIA_RETURN_PT[1], return_delay)
+                skip_hit = _find_encyclopedia_settle_skip(driver.runtime, frame)
+                card_hit = None if skip_hit is not None else _find_encyclopedia_settle_card(driver.runtime, frame)
+                if (skip_hit is not None or card_hit is not None) and skip_attempts < 3:
+                    _skip_encyclopedia_settle_record(
+                        driver,
+                        frame,
+                        skip_hit=skip_hit,
+                        card_hit=card_hit,
+                        attempt=skip_attempts,
+                    )
+                    skip_attempts += 1
+                    continue
+            if not esc_tried and driver.can_press_key and not driver.use_background_input:
+                esc_tried = True
+                if driver.press_key(27, return_delay):
+                    continue
+        rx, ry = _right_anchored_point(frame, ENCYCLOPEDIA_RETURN_PT)
+        driver.click(rx, ry, return_delay)
 
 
 def _claim_encyclopedia_collection_value_page(
     driver: _ClaimDriver,
-    badge_tpl: np.ndarray | None,
+    badge_tpl: Frame | None,
     *,
     return_to_main: bool = True,
     max_settle_wait: float = 15.0,
 ) -> int:
     claimed = 0
+    resettle_count = 0
+    post_claim_settle_left = 0
+    prev_post_claim_frame: Frame | None = None
     frame = _settle_encyclopedia_value_intro(driver, max_wait=max_settle_wait)
-    for step in range(8):
+    for step in range(16):
         if driver.stopped():
             break
         if step > 0:
@@ -1186,9 +1334,25 @@ def _claim_encyclopedia_collection_value_page(
                 driver.click_box(confirm_hit.box, 0.9)
                 frame = _settle_encyclopedia_value_intro(driver, max_wait=max_settle_wait)
                 continue
+            if resettle_count < 2 and (
+                _find_encyclopedia_settle_skip(driver.runtime, frame) is not None
+                or _find_encyclopedia_settle_card(driver.runtime, frame) is not None
+                or driver.find_text(
+                    ENCYCLOPEDIA_SETTLE_KEYWORDS,
+                    roi=_center_anchored_roi(frame, ENCYCLOPEDIA_SETTLE_TEXT_ROI),
+                    frame=frame,
+                )
+                is not None
+            ):
+                resettle_count += 1
+                frame = _settle_encyclopedia_value_intro(driver, max_wait=max_settle_wait)
+                continue
+        fh, fw = frame.shape[:2]
+        claim_roi = (100, 90, max(100, fw - 200), max(100, fh - 120))
+        badge_roi = (80, 90, max(100, fw - 160), max(100, fh - 120))
         hit = driver.find_text(
             ("一键领取", "全部领取", "领取全部", "领取奖励", "领取"),
-            roi=(100, 90, 1080, 600),
+            roi=claim_roi,
             frame=frame,
             exact=True,
         )
@@ -1196,13 +1360,25 @@ def _claim_encyclopedia_collection_value_page(
             driver.click_box(hit.box, 0.75)
             _dismiss_encyclopedia_reward(driver)
             claimed += 1
+            post_claim_settle_left = 2
+            prev_post_claim_frame = frame
             continue
-        badges = find_gift_badges_roi(frame, badge_tpl, (80, 90, 1120, 600), threshold=0.76)
+        badges = find_gift_badges_roi(frame, badge_tpl, badge_roi, threshold=0.76)
         if badges:
             bx, by = badges[0]
-            driver.click(max(60, bx - 24), min(685, by + 20), 0.75)
+            driver.click(max(60, bx - 24), min(fh - 35, by + 20), 0.75)
             _dismiss_encyclopedia_reward(driver)
             claimed += 1
+            post_claim_settle_left = 2
+            prev_post_claim_frame = frame
+            continue
+        if post_claim_settle_left > 0 and (
+            post_claim_settle_left == 2 or _frame_animating(prev_post_claim_frame, frame)
+        ):
+            post_claim_settle_left -= 1
+            prev_post_claim_frame = frame
+            if not driver.sleep(0.35):
+                break
             continue
         break
 
@@ -1213,11 +1389,12 @@ def _claim_encyclopedia_collection_value_page(
 
 def claim_encyclopedia_collection_value_page(
     runtime: Any,
-    badge_tpl: np.ndarray | None,
+    badge_tpl: Frame | None,
     *,
     return_to_main: bool = True,
-    capture_fn: Callable[[], np.ndarray | None] | None = None,
+    capture_fn: Callable[[], Frame | None] | None = None,
     click_fn: Callable[[int, int, float], bool] | None = None,
+    press_key_fn: Callable[[int, float], bool] | None = None,
     sleep_fn: Callable[[float], bool] | None = None,
     now_fn: Callable[[], float] | None = None,
     is_stopped: Callable[[], bool] | None = None,
@@ -1227,6 +1404,7 @@ def claim_encyclopedia_collection_value_page(
         runtime,
         capture_fn=capture_fn,
         click_fn=click_fn,
+        press_key_fn=press_key_fn,
         sleep_fn=sleep_fn,
         now_fn=now_fn,
         is_stopped=is_stopped,
@@ -1259,8 +1437,8 @@ def _claim_encyclopedia_content_badge(driver: _ClaimDriver, badge_pt: tuple[int,
 
 
 def _find_next_encyclopedia_top_tab(
-    frame: np.ndarray,
-    badge_tpl: np.ndarray | None,
+    frame: Frame,
+    badge_tpl: Frame | None,
     tried_tabs: Sequence[int],
 ) -> tuple[bool, tuple[int, int] | None]:
     top_badges = find_gift_badges_roi(frame, badge_tpl, ENCYCLOPEDIA_TOP_PILL_ROI, threshold=0.76)
@@ -1279,7 +1457,7 @@ def _find_next_encyclopedia_top_tab(
 
 def _claim_encyclopedia_category_page(
     driver: _ClaimDriver,
-    badge_tpl: np.ndarray | None,
+    badge_tpl: Frame | None,
     *,
     return_to_main: bool = True,
 ) -> int:
@@ -1289,9 +1467,9 @@ def _claim_encyclopedia_category_page(
     bar_badge_attempts: dict[tuple[int, int], int] = {}
     expanded_bar_this_tab = False
     bar_settle_polls_left = 0
-    prev_bar_frame: np.ndarray | None = None
+    prev_bar_frame: Frame | None = None
     scroll_steps = 0
-    last_scroll_frame: np.ndarray | None = None
+    last_scroll_frame: Frame | None = None
 
     for _ in range(50):
         if driver.stopped():
@@ -1410,13 +1588,14 @@ def _claim_encyclopedia_category_page(
 
 def claim_encyclopedia_category_page(
     runtime: Any,
-    badge_tpl: np.ndarray | None,
+    badge_tpl: Frame | None,
     *,
     return_to_main: bool = True,
-    capture_fn: Callable[[], np.ndarray | None] | None = None,
+    capture_fn: Callable[[], Frame | None] | None = None,
     click_fn: Callable[[int, int, float], bool] | None = None,
     scroll_fn: Callable[[int, int, int, int, float], bool] | None = None,
     swipe_fn: Callable[[int, int, int, int, int, float], bool] | None = None,
+    press_key_fn: Callable[[int, float], bool] | None = None,
     sleep_fn: Callable[[float], bool] | None = None,
     is_stopped: Callable[[], bool] | None = None,
 ) -> int:
@@ -1426,6 +1605,7 @@ def claim_encyclopedia_category_page(
         click_fn=click_fn,
         scroll_fn=scroll_fn,
         swipe_fn=swipe_fn,
+        press_key_fn=press_key_fn,
         sleep_fn=sleep_fn,
         is_stopped=is_stopped,
     )
@@ -1434,7 +1614,7 @@ def claim_encyclopedia_category_page(
 
 def _claim_encyclopedia_main_page(
     driver: _ClaimDriver,
-    badge_tpl: np.ndarray | None,
+    badge_tpl: Frame | None,
     *,
     resident_mode: bool = False,
 ) -> int:
@@ -1474,13 +1654,14 @@ def _claim_encyclopedia_main_page(
 
 def claim_encyclopedia_main_page(
     runtime: Any,
-    badge_tpl: np.ndarray | None,
+    badge_tpl: Frame | None,
     *,
     resident_mode: bool = False,
-    capture_fn: Callable[[], np.ndarray | None] | None = None,
+    capture_fn: Callable[[], Frame | None] | None = None,
     click_fn: Callable[[int, int, float], bool] | None = None,
     scroll_fn: Callable[[int, int, int, int, float], bool] | None = None,
     swipe_fn: Callable[[int, int, int, int, int, float], bool] | None = None,
+    press_key_fn: Callable[[int, float], bool] | None = None,
     sleep_fn: Callable[[float], bool] | None = None,
     now_fn: Callable[[], float] | None = None,
     is_stopped: Callable[[], bool] | None = None,
@@ -1492,6 +1673,7 @@ def claim_encyclopedia_main_page(
         click_fn=click_fn,
         scroll_fn=scroll_fn,
         swipe_fn=swipe_fn,
+        press_key_fn=press_key_fn,
         sleep_fn=sleep_fn,
         now_fn=now_fn,
         is_stopped=is_stopped,
@@ -1528,7 +1710,7 @@ class HudFootprintsClaimResult:
         return self.claimed_perm + self.claimed_daily
 
 
-def _right_anchored_roi(frame: np.ndarray, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+def _right_anchored_roi(frame: Frame, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
     """Anchor a 1280x720 right-edge ROI to the live frame's right edge (supports 16:9 / 16:10 / 21:9)."""
     fh, fw = frame.shape[:2]
     rx, ry, rw, rh = roi
@@ -1539,10 +1721,34 @@ def _right_anchored_roi(frame: np.ndarray, roi: tuple[int, int, int, int]) -> tu
     return (nx, ry, nw, nh)
 
 
+def _center_anchored_roi(frame: Frame, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    """Keep a centered 1280x720 ROI horizontally centered on ultrawide/narrow frames."""
+    fh, fw = frame.shape[:2]
+    rx, ry, rw, rh = roi
+    if fw == 1280 and fh >= ry + rh:
+        return roi
+    nx = max(0, min(fw - 1, rx + (fw - 1280) // 2))
+    nw = max(1, min(rw, fw - nx))
+    nh = max(1, min(rh, max(1, fh - ry)))
+    return (nx, ry, nw, nh)
+
+
+def _right_anchored_point(frame: Frame, pt: tuple[int, int]) -> tuple[int, int]:
+    """Anchor a 1280x720 right-edge click point to the live frame's right edge."""
+    fh, fw = frame.shape[:2]
+    px, py = pt
+    if fw == 1280:
+        return (px, min(max(0, fh - 1), py))
+    right_margin = max(0, 1280 - px)
+    nx = max(20, min(fw - 1, fw - right_margin))
+    ny = max(0, min(fh - 1, py))
+    return (nx, ny)
+
+
 def find_hud_footprints_badge(
     runtime: ClaimOCRRuntime,
-    frame: np.ndarray | None,
-    badge_tpl: np.ndarray | None,
+    frame: Frame | None,
+    badge_tpl: Frame | None,
     *,
     threshold: float = FOOTPRINTS_HUD_BADGE_THRESHOLD,
 ) -> tuple[int, int] | None:
@@ -1577,7 +1783,7 @@ def find_hud_footprints_badge(
         hit = runtime.find_text(FOOTPRINTS_HUD_ENTRY_KEYWORDS, roi=(lx, ly, lw, lh), frame=frame)
         if hit is None:
             continue
-        matched_text = str(getattr(hit, "text", "") or "")
+        matched_text = hit.text
         if any(bad in matched_text for bad in FOOTPRINTS_HUD_FORBID_KEYWORDS):
             continue
         click_x = max(20, min(fw - 20, bx - 24))
@@ -1586,7 +1792,7 @@ def find_hud_footprints_badge(
     return None
 
 
-def _is_footprints_main_hud(runtime: ClaimOCRRuntime, frame: np.ndarray | None) -> bool:
+def _is_footprints_main_hud(runtime: ClaimOCRRuntime, frame: Frame | None) -> bool:
     if frame is None or frame.ndim != 3:
         return False
     if runtime.find_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, frame=frame) is not None:
@@ -1595,14 +1801,12 @@ def _is_footprints_main_hud(runtime: ClaimOCRRuntime, frame: np.ndarray | None) 
     return runtime.find_text(FOOTPRINTS_HUD_MAIN_KEYWORDS, roi=hud_roi, frame=frame) is not None
 
 
-def _close_footprints_to_main_hud(runtime: Any) -> bool:
+def _close_footprints_to_main_hud(runtime: _HudClaimRuntime) -> bool:
     """Close 足迹手册 (and any trailing reward popup) and confirm return to main HUD."""
     for attempt in range(5):
         if runtime.stopped:
             return False
         frame = runtime.capture()
-        if frame is None:
-            return False
         if has_reward_popup(runtime, frame):
             runtime.click(640, 675, post_delay=0.55)
             continue
@@ -1618,8 +1822,8 @@ def _close_footprints_to_main_hud(runtime: Any) -> bool:
 
 
 def maybe_claim_hud_footprints(
-    runtime: Any,
-    frame: np.ndarray | None,
+    runtime: _HudClaimRuntime,
+    frame: Frame | None,
     vision: CollectionAssistVision | None,
     state: HudFootprintsClaimState,
     *,
@@ -1656,7 +1860,7 @@ def maybe_claim_hud_footprints(
 
     state.attempts += 1
     opened = False
-    use_bg = bool(getattr(runtime, "_use_background_input", lambda: False)())
+    use_bg = bool(runtime._use_background_input())
     if not use_bg:
         runtime.press_key(ord("L"), post_delay=0.9)
         opened = (

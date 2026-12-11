@@ -22,6 +22,7 @@ import numpy as np
 from maa.custom_action import CustomAction
 
 from maapetit.agent.account_state import load_account_state, save_account_state
+from maapetit.agent.img_types import Frame
 from maapetit.agent.claim_assist import (
     ClaimOCRRuntime,
     ENCYCLOPEDIA_CAPSULE_ROI,
@@ -108,8 +109,8 @@ FORBIDDEN_BUTTON_KEYWORDS = ("购买", "充值", "前往", "去完成", "解锁"
 
 
 def _match_template_center(
-    frame: np.ndarray | None,
-    template: np.ndarray | None,
+    frame: Frame | None,
+    template: Frame | None,
     roi: tuple[int, int, int, int],
     threshold: float = 0.78,
 ) -> tuple[int, int] | None:
@@ -135,7 +136,7 @@ class ClaimTaskRuntime(ClaimOCRRuntime, Protocol):
     @property
     def stopped(self) -> bool: ...
     def _use_background_input(self) -> bool: ...
-    def capture(self) -> np.ndarray | None: ...
+    def capture(self) -> Frame | None: ...
     def click(self, x: int, y: int, /, *, post_delay: float = ...) -> bool: ...
     def click_text(
         self,
@@ -166,7 +167,7 @@ class ClaimTaskRuntime(ClaimOCRRuntime, Protocol):
     def log(self, message: str, /, *, detail: bool = ...) -> None: ...
 
 
-def _is_main_hud(runtime: ClaimOCRRuntime, frame: np.ndarray | None) -> bool:
+def _is_main_hud(runtime: ClaimOCRRuntime, frame: Frame | None) -> bool:
     if frame is None:
         return False
     tool_tpl = load_resource_bgr("fishing/tool_tab.png")
@@ -175,7 +176,7 @@ def _is_main_hud(runtime: ClaimOCRRuntime, frame: np.ndarray | None) -> bool:
     return runtime.find_text(MAIN_HUD_KEYWORDS, roi=(950, 0, 330, 120), frame=frame) is not None
 
 
-def _is_phone_open(runtime: ClaimOCRRuntime, frame: np.ndarray | None) -> bool:
+def _is_phone_open(runtime: ClaimOCRRuntime, frame: Frame | None) -> bool:
     if frame is None:
         return False
     mail_tpl = load_resource_bgr("ui/phone_mail.png")
@@ -260,7 +261,7 @@ def _finish_phone_subpage(runtime: ClaimTaskRuntime) -> bool:
     return _is_phone_open(runtime, frame) or _is_main_hud(runtime, frame)
 
 
-def _is_card_claimed(frame: np.ndarray | None, cx: int, cy: int) -> bool:
+def _is_card_claimed(frame: Frame | None, cx: int, cy: int) -> bool:
     """On 树下七日七盏茶, claimed cards turn olive-gold (darker V), while unclaimed cards are bright cream."""
     if frame is None or frame.ndim != 3:
         return False
@@ -274,7 +275,7 @@ def _is_card_claimed(frame: np.ndarray | None, cx: int, cy: int) -> bool:
     return olive_ratio >= 0.45
 
 
-def _has_red_dot(frame: np.ndarray | None, roi: tuple[int, int, int, int]) -> bool:
+def _has_red_dot(frame: Frame | None, roi: tuple[int, int, int, int]) -> bool:
     if frame is None or frame.ndim != 3:
         return False
     rx, ry, rw, rh = roi
@@ -813,7 +814,7 @@ def _is_terminal_redeem_message(msg_text: str) -> bool:
     return any(kw in text for kw in REDEEM_FALLBACK_TERMINAL_KEYWORDS)
 
 
-def _has_redeem_inline_error(frame: np.ndarray | None) -> bool:
+def _has_redeem_inline_error(frame: Frame | None) -> bool:
     if frame is None or frame.ndim != 3:
         return False
     rx, ry, rw, rh = REDEEM_INLINE_ERR_ROI

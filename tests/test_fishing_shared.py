@@ -147,10 +147,12 @@ class FishingSharedTests(unittest.TestCase):
         self.assertEqual(len(moves2), 2)
 
     def test_ensure_stamina_branches(self) -> None:
+        stub_vision = SimpleNamespace(tool_tab_ready=False, rod_action_ready=False)
         rt = _FakeRuntime()
         ad = _FakeAdapter()
         ok, eats, frame, released = fs.ensure_stamina(
             rt, ad, _FakeFoodVision(hunger_zero=False), "f0", auto_eat=True, mode_label="海岸巡逻钓鱼",
+            fishing_vision=stub_vision,
         )
         self.assertEqual((ok, eats, frame, released), (True, 0, "f0", False))
         self.assertEqual(ad.released, 0)
@@ -159,6 +161,7 @@ class FishingSharedTests(unittest.TestCase):
         ad_no_auto = _FakeAdapter()
         ok, eats, _, released = fs.ensure_stamina(
             rt_no_auto, ad_no_auto, _FakeFoodVision(hunger_zero=True), "f0", auto_eat=False, mode_label="街市绕桥钓鱼",
+            fishing_vision=stub_vision,
         )
         self.assertEqual((ok, eats, released), (False, 0, True))
         self.assertEqual(ad_no_auto.released, 1)
@@ -167,6 +170,7 @@ class FishingSharedTests(unittest.TestCase):
         rt_no_cfg = _FakeRuntime()
         ok, _, _, released = fs.ensure_stamina(
             rt_no_cfg, _FakeAdapter(), _FakeFoodVision(food_configured=False), "f0", auto_eat=True, mode_label="海岸巡逻钓鱼",
+            fishing_vision=stub_vision,
         )
         self.assertEqual((ok, released), (False, True))
         self.assertTrue(any("未配置食物" in m for m in rt_no_cfg.logs))
@@ -174,14 +178,16 @@ class FishingSharedTests(unittest.TestCase):
         rt_eat = _FakeRuntime()
         hooks_ok = fs.FishingRuntimeHooks(perform_safe_eat=lambda *_a, **_kw: (True, 1, "f_after"))
         ok, eats, latest, released = fs.ensure_stamina(
-            rt_eat, _FakeAdapter(), _FakeFoodVision(), "f0", auto_eat=True, mode_label="海岸巡逻钓鱼", hooks=hooks_ok,
+            rt_eat, _FakeAdapter(), _FakeFoodVision(), "f0", auto_eat=True, mode_label="海岸巡逻钓鱼",
+            fishing_vision=stub_vision, hooks=hooks_ok,
         )
         self.assertEqual((ok, eats, latest, released), (True, 1, "f_after", True))
 
         rt_fail = _FakeRuntime()
         hooks_fail = fs.FishingRuntimeHooks(perform_safe_eat=lambda *_a, **_kw: (False, 0, "f_fail"))
         ok, eats, latest, released = fs.ensure_stamina(
-            rt_fail, _FakeAdapter(), _FakeFoodVision(), "f0", auto_eat=True, mode_label="海岸巡逻钓鱼", hooks=hooks_fail,
+            rt_fail, _FakeAdapter(), _FakeFoodVision(), "f0", auto_eat=True, mode_label="海岸巡逻钓鱼",
+            fishing_vision=stub_vision, hooks=hooks_fail,
         )
         self.assertEqual((ok, eats, latest, released), (False, 0, "f_fail", True))
         self.assertTrue(any("连续 2 次按 Z" in m for m in rt_fail.logs))
@@ -197,13 +203,14 @@ class FishingSharedTests(unittest.TestCase):
             events.append("eat")
             return (False, 0, None)
 
+        stub_vision = SimpleNamespace(tool_tab_ready=False, rod_action_ready=False)
         hooks = fs.FishingRuntimeHooks(retract_if_line_still_active=_retract, perform_safe_eat=_eat)
         rt_strict = _FakeRuntime()
         ad = _FakeAdapter()
         res_strict = fs.try_fallback_eat(
             rt_strict, _FakeFoodVision(), "f0",
             auto_eat=True, exhausted_recoveries=0, reason="low", mode_label="海岸巡逻钓鱼",
-            continue_on_unconfirmed=False, adapter=ad, hooks=hooks,
+            continue_on_unconfirmed=False, fishing_vision=stub_vision, adapter=ad, hooks=hooks,
         )
         self.assertEqual(events, ["retract", "eat"])
         self.assertEqual(ad.released, 1)
@@ -215,7 +222,7 @@ class FishingSharedTests(unittest.TestCase):
         res_spot = fs.try_fallback_eat(
             rt_spot, _FakeFoodVision(), "f0",
             auto_eat=True, exhausted_recoveries=0, reason="low", mode_label="自动钓鱼",
-            continue_on_unconfirmed=True, hooks=hooks,
+            continue_on_unconfirmed=True, fishing_vision=stub_vision, hooks=hooks,
         )
         self.assertTrue(res_spot.should_continue)
         self.assertFalse(res_spot.recovered)
@@ -499,6 +506,9 @@ class FishingSharedTests(unittest.TestCase):
                 self.recorded: list[tuple[str | None, dict]] = []
                 self.finished: dict | None = None
 
+            def try_detect_account(self, *_a, **_kw) -> str:
+                return "default"
+
             def record_catch(self, name, **kw) -> None:
                 self.recorded.append((name, kw))
 
@@ -580,9 +590,14 @@ class FishingSharedTests(unittest.TestCase):
                 self.assertEqual(tracker.recorded[0][1]["is_new"], expected_is_new)
 
     def test_coastal_first_cast_stop_during_settlement_binds_aim_extra_meta(self) -> None:
+        from maapetit.agent.game_keys import GameKeys
+
         class _CoastalFakeAdapter(_FakeAdapter):
             capture_requires_foreground = False
-            bindings = {"forward": "w"}
+            bindings = GameKeys()
+
+            def foreground(self) -> bool:
+                return True
 
             def check(self) -> None:
                 pass
@@ -630,6 +645,9 @@ class FishingSharedTests(unittest.TestCase):
                 self.rarities.append((name, rarity))
                 if name and rarity:
                     self.fish_rarity[name] = rarity
+
+            def try_detect_account(self, *_a, **_kw) -> str:
+                return "default"
 
             def note_catch_radiant(self, _name) -> None:
                 pass

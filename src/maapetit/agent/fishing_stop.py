@@ -83,7 +83,7 @@ class FishingStopPolicy:
 
 
 def parse_fishing_stop_policy(
-    params: dict,
+    params: dict[str, object],
     *,
     mode: Literal["spot", "coastal"],
     patrol_only: bool = False,

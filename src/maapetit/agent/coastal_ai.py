@@ -25,6 +25,7 @@ import threading
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame
 from maapetit.agent.daily.runtime import RESOURCE
 from maapetit.agent.ort_ctypes import OrtCtypesSession, create_ort_session
 
@@ -58,8 +59,8 @@ class FishDetection:
 
 @dataclass(frozen=True)
 class CoastalSegResult:
-    ocean_mask: np.ndarray
-    pier_mask: np.ndarray
+    ocean_mask: Frame
+    pier_mask: Frame
     ocean_px: int
 
 
@@ -84,7 +85,10 @@ class PierObstacleState:
     side_front_px: int | None = None
 
 
-def _load_onnx_net(model_path: Path, *, prefer_ort: bool = True):
+_OnnxNet = OrtCtypesSession | cv2.dnn.Net
+
+
+def _load_onnx_net(model_path: Path, *, prefer_ort: bool = True) -> _OnnxNet | None:
     """Load an ONNX network from bytes so non-ASCII Windows paths never fail.
 
     Prefers MaaFramework's bundled ONNX Runtime library via `ctypes` for ~2x faster
@@ -100,22 +104,20 @@ def _load_onnx_net(model_path: Path, *, prefer_ort: bool = True):
         ort_sess = create_ort_session(raw)
         if ort_sess is not None:
             return ort_sess
-    if not hasattr(cv2, "dnn") or not hasattr(cv2.dnn, "readNetFromONNX"):
-        return None
-    net = cv2.dnn.readNetFromONNX(raw)
+    net = cv2.dnn.readNetFromONNX(np.frombuffer(raw, dtype=np.uint8))
     net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
     net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
     return net
 
 
-def _infer_net(net, blob: np.ndarray) -> np.ndarray:
-    if hasattr(net, "run"):
+def _infer_net(net: _OnnxNet, blob: Frame) -> Frame:
+    if isinstance(net, OrtCtypesSession):
         return net.run(blob)
     net.setInput(blob)
     return net.forward()
 
 
-def _net_backend_name(net) -> str:
+def _net_backend_name(net: _OnnxNet | None) -> str:
     if net is None:
         return "none"
     if isinstance(net, OrtCtypesSession):
@@ -155,7 +157,7 @@ class FishDetectorAI:
         if isinstance(net, OrtCtypesSession):
             net.close()
 
-    def _letterbox(self, bgr: np.ndarray) -> tuple[np.ndarray, float, int, int]:
+    def _letterbox(self, bgr: Frame) -> tuple[Frame, float, int, int]:
         h, w = bgr.shape[:2]
         scale = min(self.input_w / max(1, w), self.input_h / max(1, h))
         nw = max(1, int(round(w * scale)))
@@ -169,21 +171,21 @@ class FishDetectorAI:
 
     def detect(
         self,
-        bgr: np.ndarray,
+        bgr: Frame,
         *,
         conf_fish: float = 0.28,
         conf_gold: float = 0.35,
         iou_nms: float = 0.45,
         min_y: int = 65,
         max_y: int = 595,
-        hud_mask: np.ndarray | None = None,
+        hud_mask: Frame | None = None,
         exclude_xy: tuple[float, float] | None = None,
-        water_mask: np.ndarray | None = None,
+        water_mask: Frame | None = None,
         max_water_dist_px: float | None = None,
-        pier_mask: np.ndarray | None = None,
+        pier_mask: Frame | None = None,
         player_xy: tuple[float, float] = _DEFAULT_PLAYER_XY,
     ) -> list[FishDetection]:
-        if self._net is None or bgr is None or bgr.size == 0:
+        if self._net is None or bgr.size == 0:
             return []
 
         h, w = bgr.shape[:2]
@@ -234,7 +236,7 @@ class FishDetectorAI:
             return []
 
         # Optional water-proximity guardrail (rejects inland traps while allowing nearshore fish).
-        water_dist: np.ndarray | None = None
+        water_dist: Frame | None = None
         if water_mask is not None and max_water_dist_px is not None:
             if int(np.count_nonzero(water_mask)) > 0:
                 water_dist = cv2.distanceTransform(
@@ -336,12 +338,12 @@ class CoastalSegmenterAI:
 
     def segment(
         self,
-        bgr: np.ndarray,
+        bgr: Frame,
         *,
         ocean_thr: float = 0.50,
         pier_thr: float = 0.50,
     ) -> CoastalSegResult | None:
-        if self._net is None or bgr is None or bgr.size == 0:
+        if self._net is None or bgr.size == 0:
             return None
 
         h, w = bgr.shape[:2]
@@ -378,7 +380,7 @@ class CoastalSegmenterAI:
 
 
 def analyze_pier_obstacle(
-    pier_mask: np.ndarray | None,
+    pier_mask: Frame | None,
     *,
     ahead_min_px: int = 16000,
 ) -> PierObstacleState:
@@ -460,13 +462,13 @@ class ReticleClassifierAI:
 
     def classify(
         self,
-        bgr: np.ndarray,
+        bgr: Frame,
         cx: int,
         cy: int,
         *,
         vertical_scale: float = 1.0,
     ) -> ReticleClassification | None:
-        if self._net is None or bgr is None or bgr.ndim != 3:
+        if self._net is None or bgr.ndim != 3:
             return None
         h, w = bgr.shape[:2]
         if h < 32 or w < 32:

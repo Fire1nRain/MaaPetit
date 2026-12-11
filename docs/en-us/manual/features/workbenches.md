@@ -42,7 +42,7 @@ Open **Flower Hybrid Workbench** to browse **14 flower families and 93 colors** 
 - **Dual-Constraint Solver**:
   - Solves layouts under two space modes: **Open Ground (Count-First)** (compact footprint with a 1-tile open-grass margin reminder) and **Custom Terrain** (paintable obstacles for rivers, cliffs, or paths, switchable between `Open Grass Edge` and `Walled Edge`, plus a manual plant brush).
   - Supports adjustable plant upper limits from **`4` to `300` plants** (default cap `50`, saved automatically) with direct numeric entry, `Set A / B Counts`, `Auto Split Total`, and `Fill Space`.
-  - Toggle **Strictly forbid byproduct self-crosses** to eliminate same-color parent interference, view blocked-plant warnings (plants lacking an empty orthogonal neighbor), and compare next-day target bud probability distributions.
+  - Toggle **Strictly forbid byproduct self-crosses** to eliminate same-color parent interference, view blocked-plant warnings (plants lacking an empty tile in their 3×3 neighborhood), and compare next-day target bud probability distributions.
 - **Collection**:
   - Locally tracks unlocked base seeds and hybrid colors across all 14 flower families.
 
