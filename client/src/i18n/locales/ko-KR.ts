@@ -1305,6 +1305,43 @@ export default {
     githubRateLimited:
       'GitHub 경로가 속도 제한되었습니다. 잠시 후 다시 시도하세요. GitHub Token을 설정할 수 있습니다.',
     githubTokenInvalid: 'GitHub Token이 유효하지 않거나 만료되었습니다. 설정을 확인하세요.',
+    githubTokenGuideEntry: 'Token 발급 방법',
+    githubTokenGuideTitle: 'GitHub Token 발급 가이드',
+    githubTokenGuideSubtitle:
+      'Token을 설정하면 GitHub 업데이트 확인 한도가 시간당 60회에서 5000회로 늘어납니다.',
+    githubTokenGuideWhyTitle: '필요한 이유',
+    githubTokenGuideWhy:
+      'GitHub API의 익명 요청은 IP당 시간당 60회로 제한되므로, 같은 네트워크를 공유하면 한도에 도달하기 쉽습니다. Token을 설정하면 계정당 시간당 5000회로 늘어납니다. Token은 필수가 아니며 "GitHub 경로가 속도 제한되었습니다"라는 안내가 나올 때만 설정하면 됩니다.',
+    githubTokenGuideFineTitle: '방법 1: 세분화된 토큰 (권장)',
+    githubTokenGuideFineStep1: 'GitHub에 로그인하고 오른쪽 위 프로필 사진을 클릭한 뒤 [Settings]를 선택합니다.',
+    githubTokenGuideFineStep2: '왼쪽 사이드바 맨 아래에서 [Developer settings]를 클릭합니다.',
+    githubTokenGuideFineStep3:
+      '[Personal access tokens]를 클릭한 다음 [세분화된 토큰]을 클릭합니다.',
+    githubTokenGuideFineStep4: '[새 토큰 생성]을 클릭합니다.',
+    githubTokenGuideFineStep5:
+      '[토큰 이름]에 원하는 이름(예: MaaPetit-Update)을 입력합니다. [만료일]은 90일 또는 1년을 권장합니다. [리포지토리 액세스]에서 [공용 리포지토리](읽기 전용)를 선택합니다.',
+    githubTokenGuideFineStep6:
+      '[권한]은 보통 아무것도 선택하지 않아도 됩니다. 저장 후에도 Token이 유효하지 않다고 나오면 [리포지토리 권한] → [Contents] → [읽기 전용]을 추가로 선택하세요. 마지막으로 [토큰 생성]을 클릭하고 github_pat_로 시작하는 문자열을 복사합니다. 이 값은 한 번만 표시되므로 즉시 복사해야 합니다.',
+    githubTokenGuideOpenLink: 'GitHub 토큰 생성 페이지 열기 (값 미리 입력됨)',
+    githubTokenGuideClassicTitle: '방법 2: 클래식 토큰 (가장 간단)',
+    githubTokenGuideClassicStep1:
+      '[Developer settings] → [Personal access tokens] → [토큰(클래식)] → [새 토큰 생성(클래식)] 순서로 클릭합니다.',
+    githubTokenGuideClassicStep2:
+      '[참고]에 MaaPetit-Update를 입력합니다. [만료일]은 90일을 권장합니다.',
+    githubTokenGuideClassicStep3:
+      '[범위]는 아무것도 선택하지 마세요. 범위가 없는 토큰은 공개 정보만 읽을 수 있으며 이 앱에는 그것으로 충분합니다. repo는 절대 선택하지 마세요. 모든 비공개 리포지토리에 대한 읽기 및 쓰기 권한이 부여됩니다.',
+    githubTokenGuideNotesTitle: '알아두실 점',
+    githubTokenGuideNote1:
+      'Token은 운영 체제 자격 증명 저장소(Windows 자격 증명 관리자 / macOS 키체인 / Linux Secret Service)에 보관됩니다. 설정 파일과 백업에는 전체 Token이 포함되지 않습니다.',
+    githubTokenGuideNote2:
+      '유출이 의심되면 여기서 삭제하는 것만으로는 부족하며, GitHub 토큰 목록 페이지에서 반드시 취소해야 합니다.',
+    githubTokenGuideNote3:
+      '"GitHub Token이 유효하지 않거나 만료되었습니다"는 대개 붙여넣을 때 공백이 들어갔거나, Token이 만료되었거나 취소된 경우입니다.',
+    githubTokenGuideNote4:
+      'GitHub는 1년 동안 사용하지 않은 토큰을 자동으로 삭제합니다. 만료되면 여기서 삭제하고 새로 저장하면 됩니다.',
+    githubTokenGuideWhereToPaste:
+      '발급한 Token을 오른쪽 입력란에 붙여넣고 [저장]을 클릭하세요. 성공하면 입력란이 비워지고 "Token 저장됨(끝 4자리 xxxx)"이 표시됩니다.',
+    githubTokenGuideGotIt: '확인',
     openFolder: '폴더 열기',
     retry: '재시도',
     preparingDownload: '다운로드 준비 중...',

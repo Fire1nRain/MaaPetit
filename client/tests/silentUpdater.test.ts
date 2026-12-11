@@ -79,6 +79,8 @@ vi.mock('@/services/updateService', async importOriginal => {
 });
 vi.mock('../src/components/ui/Modal', () => ({
   ModalPortal: ({ children }: { children: ReactNode }) => children,
+  // DialogFrame 依赖这个 hook；Settings 分区渲染了指南弹窗，缺了它会直接抛错。
+  useModalFocusTrap: () => () => true,
 }));
 
 import {

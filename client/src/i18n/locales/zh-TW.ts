@@ -1282,6 +1282,41 @@ export default {
     credentialSaveFailed: '儲存憑證失敗：{{error}}',
     githubRateLimited: 'GitHub 線路已限流，請稍後重試；可設定 GitHub Token 使用。',
     githubTokenInvalid: 'GitHub Token 無效或已過期，請檢查設定。',
+    githubTokenGuideEntry: '如何取得 Token？',
+    githubTokenGuideTitle: 'GitHub Token 取得指南',
+    githubTokenGuideSubtitle:
+      '設定 Token 後，GitHub 更新檢查的額度從每小時 60 次提升到 5000 次。',
+    githubTokenGuideWhyTitle: '為什麼需要它',
+    githubTokenGuideWhy:
+      'GitHub API 的匿名請求依 IP 計算，每小時 60 次，多人共用出口 IP 時很容易被限流。設定 Token 後依帳號計算，每小時 5000 次。Token 並非必填項目，只有遇到「GitHub 線路已限流」時才需要設定。',
+    githubTokenGuideFineTitle: '方式一：精細化權杖（建議）',
+    githubTokenGuideFineStep1: '登入 GitHub，點擊右上角頭像，選擇「Settings」（設定）。',
+    githubTokenGuideFineStep2: '在左側邊欄最下方點擊「Developer settings」（開發人員設定）。',
+    githubTokenGuideFineStep3:
+      '點擊「Personal access tokens」（個人存取權杖），再點擊「Fine-grained tokens」（精細化權杖）。',
+    githubTokenGuideFineStep4: '點擊「Generate new token」（產生新權杖）。',
+    githubTokenGuideFineStep5:
+      '「Token name」（權杖名稱）填寫任意名稱，例如 MaaPetit-Update；「Expiration」（到期日）建議選擇 90 天或 1 年；「Repository access」（儲存庫存取權限）選擇「Public repositories」（公開儲存庫，唯讀）。',
+    githubTokenGuideFineStep6:
+      '「Permissions」（權限）一般無需勾選。若儲存後仍提示 Token 無效，再補勾「Repository permissions」→「Contents」→「Read-only」（唯讀）。最後點擊「Generate token」（產生權杖），複製以 github_pat_ 開頭的字串——該值只顯示一次，請立即複製。',
+    githubTokenGuideOpenLink: '開啟 GitHub 建立頁面（已預填參數）',
+    githubTokenGuideClassicTitle: '方式二：經典權杖（最省事）',
+    githubTokenGuideClassicStep1:
+      '「Developer settings」→「Personal access tokens」→「Tokens (classic)」（權杖（經典））→「Generate new token (classic)」（產生新權杖（經典））。',
+    githubTokenGuideClassicStep2:
+      '「Note」（備註）填寫 MaaPetit-Update；「Expiration」（到期日）建議選擇 90 天。',
+    githubTokenGuideClassicStep3:
+      '「Scopes」（作用域）一個都不要勾：沒有作用域的權杖只能讀取公開資訊，正好夠用。切勿勾選 repo，那會授予全部私有儲存庫的讀寫權限。',
+    githubTokenGuideNotesTitle: '注意事項',
+    githubTokenGuideNote1:
+      'Token 儲存在系統憑證庫（Windows 認證管理員 / macOS 鑰匙圈 / Linux Secret Service），設定檔與備份中不含完整 Token。',
+    githubTokenGuideNote2: '懷疑洩露時，除了在此處刪除，務必到 GitHub 的權杖清單頁面 Revoke（撤銷）掉。',
+    githubTokenGuideNote3:
+      '提示「Token 無效或已過期」通常是貼上時帶了空白、Token 已過期或已被撤銷。',
+    githubTokenGuideNote4: 'GitHub 會自動刪除一年未使用的 Token，到期後在應用程式裡刪舊換新即可。',
+    githubTokenGuideWhereToPaste:
+      '產生後，貼到右側輸入框並點擊「儲存」。成功後輸入框會清空，旁邊顯示「已儲存 Token（末四位 xxxx）」。',
+    githubTokenGuideGotIt: '知道了',
     openFolder: '開啟目錄',
     retry: '重試',
     preparingDownload: '準備下載...',

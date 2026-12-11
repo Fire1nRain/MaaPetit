@@ -10,6 +10,7 @@ import {
   PackageCheck,
   Bug,
   Info,
+  BookOpen,
 } from 'lucide-react';
 import clsx from 'clsx';
 
@@ -37,6 +38,7 @@ import {
 } from '@/services/silentUpdater';
 import { SwitchButton } from '@/components/FormControls';
 import { HelpTip } from '@/components/ui/HelpTip';
+import { GithubTokenGuideDialog } from './GithubTokenGuideDialog';
 
 export function UpdateSection() {
   const { t } = useTranslation();
@@ -113,6 +115,7 @@ export function UpdateSection() {
   );
   const [mirrorsError, setMirrorsError] = useState<string | null>(null);
   const [checkFailed, setCheckFailed] = useState(false);
+  const [showGithubGuide, setShowGithubGuide] = useState(false);
   const [, setDebugLog] = useState<string[]>([]);
 
   const addDebugLog = useCallback((msg: string) => {
@@ -915,6 +918,14 @@ export function UpdateSection() {
                   <span>{t('mirrorChyan.githubToken')}</span>
                   <HelpTip alwaysVisible content={t('mirrorChyan.githubTokenHint')} />
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setShowGithubGuide(true)}
+                  className="inline-flex items-center gap-1 rounded text-xs text-accent underline underline-offset-2 hover:text-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                >
+                  <BookOpen className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{t('mirrorChyan.githubTokenGuideEntry')}</span>
+                </button>
                 {githubPatConfigured && (
                   <span className="mp-pill mp-pill-ok">
                     {githubPatLast4
@@ -1083,6 +1094,8 @@ export function UpdateSection() {
           )}
         </div>
       )}
+
+      <GithubTokenGuideDialog open={showGithubGuide} onClose={() => setShowGithubGuide(false)} />
     </section>
   );
 }

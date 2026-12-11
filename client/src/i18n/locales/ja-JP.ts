@@ -1316,6 +1316,43 @@ export default {
     githubRateLimited:
       'GitHub 経路がレート制限されています。しばらくしてから再試行してください。GitHub Token を設定することもできます。',
     githubTokenInvalid: 'GitHub Token が無効または期限切れです。設定を確認してください。',
+    githubTokenGuideEntry: 'Token の取得方法',
+    githubTokenGuideTitle: 'GitHub Token の取得ガイド',
+    githubTokenGuideSubtitle:
+      'Token を設定すると、GitHub の更新確認の上限が 1 時間 60 回から 5000 回に増えます。',
+    githubTokenGuideWhyTitle: '必要な理由',
+    githubTokenGuideWhy:
+      'GitHub API の匿名リクエストは IP アドレス単位で 1 時間 60 回に制限されるため、同じ回線を共有していると制限に達しやすくなります。Token を設定するとアカウント単位で 1 時間 5000 回になります。Token は必須ではなく、「GitHub 経路がレート制限されています」と表示されたときだけ設定すれば十分です。',
+    githubTokenGuideFineTitle: '方法 1：きめ細かなトークン（推奨）',
+    githubTokenGuideFineStep1: 'GitHub にログインし、右上のプロフィール画像をクリックして [Settings] を選択します。',
+    githubTokenGuideFineStep2: '左サイドバーの一番下にある [Developer settings] をクリックします。',
+    githubTokenGuideFineStep3:
+      '[Personal access tokens] をクリックし、続いて [きめ細かなトークン] をクリックします。',
+    githubTokenGuideFineStep4: '[新しいトークンの生成] をクリックします。',
+    githubTokenGuideFineStep5:
+      '[トークン名] に任意の名前（例：MaaPetit-Update）を入力します。[有効期限] は 90 日か 1 年を推奨します。[リポジトリアクセス] では [パブリックリポジトリ]（読み取り専用）を選択します。',
+    githubTokenGuideFineStep6:
+      '[アクセス許可] は通常、何も選択する必要はありません。保存後も Token が無効と表示される場合は、[リポジトリのアクセス許可] → [Contents] → [読み取り専用] を追加で有効にしてください。最後に [トークンの生成] をクリックし、github_pat_ で始まる文字列をコピーします。この値は一度しか表示されないため、すぐにコピーしてください。',
+    githubTokenGuideOpenLink: 'GitHub のトークン作成ページを開く（入力済み）',
+    githubTokenGuideClassicTitle: '方法 2：クラシックトークン（最も簡単）',
+    githubTokenGuideClassicStep1:
+      '[Developer settings] → [Personal access tokens] → [トークン (クラシック)] → [新しいトークンの生成 (クラシック)] の順にクリックします。',
+    githubTokenGuideClassicStep2:
+      '[メモ] に MaaPetit-Update と入力します。[有効期限] は 90 日を推奨します。',
+    githubTokenGuideClassicStep3:
+      '[スコープ] は何も選択しないでください。スコープなしのトークンは公開情報の読み取りだけが可能で、このアプリにはそれで十分です。repo は絶対に選択しないでください。すべてのプライベートリポジトリへの読み書き権限が付与されます。',
+    githubTokenGuideNotesTitle: '注意事項',
+    githubTokenGuideNote1:
+      'Token は OS の資格情報ストア（Windows 資格情報マネージャー / macOS キーチェーン / Linux Secret Service）に保存されます。設定ファイルやバックアップに完全な Token は含まれません。',
+    githubTokenGuideNote2:
+      '漏えいが疑われる場合は、ここで削除するだけでなく、GitHub のトークン一覧ページで必ず取り消してください。',
+    githubTokenGuideNote3:
+      '「GitHub Token が無効または期限切れです」と表示される場合は、貼り付け時の空白、有効期限切れ、または取り消し済みが原因です。',
+    githubTokenGuideNote4:
+      'GitHub は 1 年間使用されていないトークンを自動的に削除します。期限が切れたら、ここで削除して新しいものを保存してください。',
+    githubTokenGuideWhereToPaste:
+      '生成した Token を右側の入力欄に貼り付け、[保存] をクリックします。成功すると入力欄は空になり、「Token を保存しました（下 4 桁 xxxx）」と表示されます。',
+    githubTokenGuideGotIt: '了解しました',
     openFolder: 'フォルダを開く',
     retry: '再試行',
     preparingDownload: 'ダウンロードを準備中...',

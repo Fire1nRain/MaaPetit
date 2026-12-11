@@ -1281,6 +1281,41 @@ export default {
     credentialSaveFailed: '保存凭据失败：{{error}}',
     githubRateLimited: 'GitHub 线路已限流，请稍后重试；可配置 GitHub Token 使用。',
     githubTokenInvalid: 'GitHub Token 无效或已过期，请检查设置。',
+    githubTokenGuideEntry: '如何获取 Token？',
+    githubTokenGuideTitle: 'GitHub Token 获取指南',
+    githubTokenGuideSubtitle:
+      '配置 Token 后，GitHub 更新检查的额度从每小时 60 次提升到 5000 次。',
+    githubTokenGuideWhyTitle: '为什么需要它',
+    githubTokenGuideWhy:
+      'GitHub API 的匿名请求按 IP 计 60 次/小时，多人共用出口 IP 时很容易被限流。配置 Token 后按账号计 5000 次/小时。Token 不是必填项，只有遇到「GitHub 线路已限流」时才需要配置。',
+    githubTokenGuideFineTitle: '方式一：细粒度令牌（推荐）',
+    githubTokenGuideFineStep1: '登录 GitHub，点击右上角头像，选择「Settings」（设置）。',
+    githubTokenGuideFineStep2: '在左侧边栏最下方点击「Developer settings」（开发者设置）。',
+    githubTokenGuideFineStep3:
+      '点击「Personal access tokens」（个人访问令牌），再点击「Fine-grained tokens」（精细化令牌）。',
+    githubTokenGuideFineStep4: '点击「Generate new token」（生成新令牌）。',
+    githubTokenGuideFineStep5:
+      '「Token name」（令牌名称）填任意名称，例如 MaaPetit-Update；「Expiration」（过期时间）建议选 90 天或 1 年；「Repository access」（存储库访问权限）选「Public repositories」（公共存储库，只读）。',
+    githubTokenGuideFineStep6:
+      '「Permissions」（权限）一般无需勾选。若保存后仍提示 Token 无效，再补勾「Repository permissions」→「Contents」→「Read-only」（只读）。最后点击「Generate token」（生成令牌），复制以 github_pat_ 开头的字符串——该值只显示一次，请立即复制。',
+    githubTokenGuideOpenLink: '打开 GitHub 创建页面（已预填参数）',
+    githubTokenGuideClassicTitle: '方式二：经典令牌（最省事）',
+    githubTokenGuideClassicStep1:
+      '「Developer settings」→「Personal access tokens」→「Tokens (classic)」（令牌（经典））→「Generate new token (classic)」（生成新令牌（经典））。',
+    githubTokenGuideClassicStep2:
+      '「Note」（备注）填 MaaPetit-Update；「Expiration」（过期时间）建议选 90 天。',
+    githubTokenGuideClassicStep3:
+      '「Scopes」（作用域）一个都不要勾：无作用域的令牌只能读取公开信息，正好够用。切勿勾选 repo，那会授予全部私有存储库的读写权限。',
+    githubTokenGuideNotesTitle: '注意事项',
+    githubTokenGuideNote1:
+      'Token 保存在系统凭据库（Windows 凭据管理器 / macOS 钥匙串 / Linux Secret Service），配置文件和备份中不含完整 Token。',
+    githubTokenGuideNote2: '怀疑泄露时，除了在此处删除，务必到 GitHub 的令牌列表页 Revoke（撤销）掉。',
+    githubTokenGuideNote3:
+      '提示「Token 无效或已过期」通常是粘贴时带了空格、Token 已过期或已被撤销。',
+    githubTokenGuideNote4: 'GitHub 会自动删除一年未使用的 Token，到期后在应用里删旧换新即可。',
+    githubTokenGuideWhereToPaste:
+      '生成后，粘贴到右侧输入框并点击「保存」。成功后输入框会清空，旁边显示「已保存 Token（末四位 xxxx）」。',
+    githubTokenGuideGotIt: '知道了',
     openFolder: '打开目录',
     retry: '重试',
     preparingDownload: '准备下载...',
