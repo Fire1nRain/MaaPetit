@@ -55,6 +55,9 @@ MaaPetit keeps automatic updates always enabled: new releases are checked and do
 - **MirrorChyan CDN**: Enter an optional **MirrorChyan CDK** to download small incremental `.patch.zip` updates over MirrorChyan's accelerated CDN.
 - **GitHub & Custom Mirrors**: Without a CDK, free updates automatically race built-in mirror routes against direct GitHub downloads and pick the fastest link. You can also list your own prefixes under **Custom GitHub Mirrors (Optional)** (and optionally enable **Skip speed test and use custom mirrors only**). Official SHA-256 hash verification applies to every download regardless of route.
 - **Network Proxy**: Supports HTTP and SOCKS5 proxies (for example `http://127.0.0.1:7890`) for GitHub update checks when no MirrorChyan CDK is configured.
+- **GitHub Token & Built-in Guide**: Unauthenticated requests to the GitHub API are rate-limited per egress IP (`60` per hour), so shared networks often hit "The GitHub route is rate-limited" while checking for updates. Enter a personal access token under **Settings -> Update -> GitHub Token (Optional)** to raise the limit to `5,000` per hour per account. If you are unsure how to create one, click **"How to get a token?"** next to the field to open the built-in guide, which walks through a fine-grained token (recommended) or a classic token in your interface language and links straight to the pre-filled GitHub creation page.
+  - The guide also warns that a classic token should have **no scopes selected**. Checking `repo` would grant read and write access to all your private repositories, while this client only reads public release metadata, so a token without scopes is sufficient.
+  - The token is transmitted only once when you save it and is then held by your OS credential store. If you suspect a leak, deleting it in Settings is not enough — also revoke it on the GitHub token list page.
 
 ## Logs, Privacy & Optional Diagnostics
 
