@@ -68,13 +68,13 @@ Every simulated camera turn and mouse correction (coastline steering, 180-degree
 
 | Style | Pacing | Notes |
 | --- | --- | --- |
-| `Instant (original speed, no smoothing)` | Sends every move in one single step | Identical speed to builds before this feature existed; fastest option |
+| `Instant (default, original speed, no smoothing)` (default) | Sends every move in one single step | Identical speed and behavior to builds before this feature existed |
 | `Brisk` | A light eased burst of smaller steps | Noticeably quicker than `Natural`, still smoother than `Instant` |
-| `Natural (Recommended)` (default) | A smoothly eased burst of smaller steps with slight timing variance | Reads as continuous motion instead of mechanical jumps |
+| `Natural` | A smoothly eased burst of smaller steps with slight timing variance | Reads as continuous motion instead of mechanical jumps |
 | `Relaxed` | More steps and more pronounced easing | Smoothest motion; each move takes a little longer |
 
 > [!TIP]
-> Picking `Instant` restores the exact same movement speed MaaPetit used before humanized motion was added -- useful if you want the fastest possible patrol/aim cycle, or if you're troubleshooting and want to rule out motion pacing as a variable.
+> This defaults to `Instant` so existing camera-turn and cast-aim calibrations are unaffected. `Brisk`/`Natural`/`Relaxed` are opt-in -- pick one if you want synthetic moves to read as smoother, more human-like motion; switch back to `Instant` if you want the fastest possible patrol/aim cycle, or are troubleshooting and want to rule out motion pacing as a variable.
 
 ## Linux (GNOME Wayland) Connection & Verification
 

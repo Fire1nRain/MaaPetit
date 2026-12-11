@@ -94,7 +94,7 @@
       "type": "select",
       "label": "$option.MouseMotionSpeed.label",
       "description": "$option.MouseMotionSpeed.description",
-      "default_case": "Natural",
+      "default_case": "Instant",
       "cases": [
         {
           "name": "Instant",

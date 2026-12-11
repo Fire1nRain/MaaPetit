@@ -20,7 +20,7 @@
     "action": "Custom",
     "custom_action": "maapetit.feature_settings",
     "custom_action_param": {
-      "speed": "natural"
+      "speed": "instant"
     }
   },
   "MaaPetit_NetworkReconnect": {

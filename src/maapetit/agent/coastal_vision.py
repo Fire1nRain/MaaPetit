@@ -3359,6 +3359,10 @@ def aim_and_cast_reticle(
       detected fish shadow, and if none is detected (or target wasn't locked), sweeps across
       castable water watching for solid `hit` on every frame. If no fish is in range after the
       sweep, returns off dry land (`red`) onto valid water before releasing as a safe fallback.
+
+    All `relative_camera()` calls here pass `humanize=False`: this is a tight per-frame
+    proportional closed loop against `timeout_s`, and stacking humanized sub-stepping on top
+    of its own corrections would slow convergence and risk timing out the aim.
     """
     from maapetit.agent.fishing_vision import (
         CENTER_TOAST_ROI, NO_STAMINA_KEYWORDS, is_idle_hud, retract_cast_and_wait,
@@ -3644,7 +3648,7 @@ def aim_and_cast_reticle(
                             fish_vx = fish_vy = 0.0
                             vel_samples = 0
                             reticle_history.record(ret, (dx, dy))
-                            relative_camera(runtime.controller, dx, dy)
+                            relative_camera(runtime.controller, dx, dy, humanize=False)
                             runtime.log(
                                 f"抛竿前收心：鱼影偏离落点中心 {edge_dist:.0f}px，微调一次后重新确认。",
                                 detail=True,
@@ -3710,7 +3714,7 @@ def aim_and_cast_reticle(
                         cdy = int(max(-180, min(180, round(edge_dy * step_frac * gain_y))))
                         if abs(cdx) >= 10 or abs(cdy) >= 10:
                             reticle_history.record(ret, (cdx, cdy))
-                            relative_camera(runtime.controller, cdx, cdy)
+                            relative_camera(runtime.controller, cdx, cdy, humanize=False)
                             runtime.sleep(0.065)
                             post = runtime.capture()
                             last_frame = post
@@ -3733,7 +3737,7 @@ def aim_and_cast_reticle(
                                 )
                                 break
                             # Slipped off solid lock -> immediately step back to the confirmed solid spot.
-                            relative_camera(runtime.controller, -cdx, -cdy)
+                            relative_camera(runtime.controller, -cdx, -cdy, humanize=False)
                             runtime.sleep(0.065)
                             back = runtime.capture()
                             last_frame = back
@@ -3783,7 +3787,7 @@ def aim_and_cast_reticle(
                     ndy = int(max(-85, min(85, round((aim_ty - ret.cy) * gain_y * 0.75))))
                     if abs(ndx) >= 16 or abs(ndy) >= 16:
                         reticle_history.record(ret, (ndx, ndy))
-                        relative_camera(runtime.controller, ndx, ndy)
+                        relative_camera(runtime.controller, ndx, ndy, humanize=False)
                         runtime.sleep(0.065)
                         post = runtime.capture()
                         last_frame = post
@@ -3804,7 +3808,7 @@ def aim_and_cast_reticle(
                             break
                         # If the small lead nudge stepped off the solid ring, immediately step back
                         # onto the confirmed solid lock instead of drifting into empty water.
-                        relative_camera(runtime.controller, -ndx, -ndy)
+                        relative_camera(runtime.controller, -ndx, -ndy, humanize=False)
                         runtime.sleep(0.065)
                         back = runtime.capture()
                         last_frame = back
@@ -4142,7 +4146,7 @@ def aim_and_cast_reticle(
 
             reticle_history.record(ret, (dx, dy))
             for step_dx, step_dy in _split_reticle_move(dx, dy):
-                relative_camera(runtime.controller, step_dx, step_dy)
+                relative_camera(runtime.controller, step_dx, step_dy, humanize=False)
             runtime.sleep(_CAST_AIM_STEP_SETTLE_S)
 
         if runtime.stopped:
@@ -4206,7 +4210,7 @@ def aim_and_cast_reticle(
                     for cancel_dx, cancel_dy in [(0, 240)] * 5:
                         if runtime.stopped:
                             return AimResult("stopped", last_frame, drop_xy)
-                        relative_camera(runtime.controller, cancel_dx, cancel_dy)
+                        relative_camera(runtime.controller, cancel_dx, cancel_dy, humanize=False)
                         runtime.sleep(0.07)
                         chk = runtime.capture()
                         last_frame = chk
@@ -4247,7 +4251,7 @@ def aim_and_cast_reticle(
                         else:
                             drag_dx, drag_dy = land_dir * 260, 180
                         for cdx, cdy in _split_reticle_move(drag_dx, drag_dy, max_dy_chunk=260):
-                            relative_camera(runtime.controller, cdx, cdy)
+                            relative_camera(runtime.controller, cdx, cdy, humanize=False)
                         runtime.sleep(0.065)
                         chk = runtime.capture()
                         last_frame = chk
@@ -4289,7 +4293,7 @@ def aim_and_cast_reticle(
                         ey = last_water_ret[1] - r_chk.cy
                         dx = int(max(-520, min(520, round(ex * gain_x))))
                         dy = int(max(-260, min(260, round(ey * gain_y))))
-                        relative_camera(runtime.controller, dx, dy)
+                        relative_camera(runtime.controller, dx, dy, humanize=False)
                         runtime.sleep(0.07)
                         chk = runtime.capture()
                         last_frame = chk
