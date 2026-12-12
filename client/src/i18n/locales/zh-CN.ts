@@ -1311,7 +1311,7 @@ export default {
       'Token 保存在系统凭据库（Windows 凭据管理器 / macOS 钥匙串 / Linux Secret Service），配置文件和备份中不含完整 Token。',
     githubTokenGuideNote2: '怀疑泄露时，除了在此处删除，务必到 GitHub 的令牌列表页 Revoke（撤销）掉。',
     githubTokenGuideNote3:
-      '提示「Token 无效或已过期」通常是粘贴时带了空格、Token 已过期或已被撤销。',
+      '提示「Token 无效或已过期」通常是粘贴时带了空格、Token 已过期或已被撤销；调整权限无法解决，请重新生成一个 Token。',
     githubTokenGuideNote4: 'GitHub 会自动删除一年未使用的 Token，到期后在应用里删旧换新即可。',
     githubTokenGuideWhereToPaste:
       '生成后，粘贴到右侧输入框并点击「保存」。成功后输入框会清空，旁边显示「已保存 Token（末四位 xxxx）」。',

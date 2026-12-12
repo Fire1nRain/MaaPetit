@@ -1312,7 +1312,7 @@ export default {
       'Token 儲存在系統憑證庫（Windows 認證管理員 / macOS 鑰匙圈 / Linux Secret Service），設定檔與備份中不含完整 Token。',
     githubTokenGuideNote2: '懷疑洩露時，除了在此處刪除，務必到 GitHub 的權杖清單頁面 Revoke（撤銷）掉。',
     githubTokenGuideNote3:
-      '提示「Token 無效或已過期」通常是貼上時帶了空白、Token 已過期或已被撤銷。',
+      '提示「Token 無效或已過期」通常是貼上時帶了空白、Token 已過期或已被撤銷；調整權限無法解決，請重新產生一個 Token。',
     githubTokenGuideNote4: 'GitHub 會自動刪除一年未使用的 Token，到期後在應用程式裡刪舊換新即可。',
     githubTokenGuideWhereToPaste:
       '產生後，貼到右側輸入框並點擊「儲存」。成功後輸入框會清空，旁邊顯示「已儲存 Token（末四位 xxxx）」。',

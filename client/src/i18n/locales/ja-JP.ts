@@ -1347,7 +1347,7 @@ export default {
     githubTokenGuideNote2:
       '漏えいが疑われる場合は、ここで削除するだけでなく、GitHub のトークン一覧ページで必ず取り消してください。',
     githubTokenGuideNote3:
-      '「GitHub Token が無効または期限切れです」と表示される場合は、貼り付け時の空白、有効期限切れ、または取り消し済みが原因です。',
+      '「GitHub Token が無効または期限切れです」と表示される場合は、貼り付け時の空白、有効期限切れ、または取り消し済みが原因です。権限を変更しても解決しないため、トークンを新しく生成してください。',
     githubTokenGuideNote4:
       'GitHub は 1 年間使用されていないトークンを自動的に削除します。期限が切れたら、ここで削除して新しいものを保存してください。',
     githubTokenGuideWhereToPaste:

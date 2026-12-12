@@ -1344,7 +1344,7 @@ export default {
     githubTokenGuideNote2:
       'If you suspect a leak, deleting it here is not enough — also revoke it on the GitHub token list page.',
     githubTokenGuideNote3:
-      '"The GitHub Token is invalid or expired" usually means a stray space when pasting, or that the token expired or was revoked.',
+      '"The GitHub Token is invalid or expired" usually means a stray space when pasting, or that the token expired or was revoked. Adjusting permissions will not help; generate a new token instead.',
     githubTokenGuideNote4:
       'GitHub automatically deletes tokens unused for one year. When yours expires, delete it here and save a new one.',
     githubTokenGuideWhereToPaste:

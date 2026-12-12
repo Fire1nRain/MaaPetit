@@ -1336,7 +1336,7 @@ export default {
     githubTokenGuideNote2:
       '유출이 의심되면 여기서 삭제하는 것만으로는 부족하며, GitHub 토큰 목록 페이지에서 반드시 취소해야 합니다.',
     githubTokenGuideNote3:
-      '"GitHub Token이 유효하지 않거나 만료되었습니다"는 대개 붙여넣을 때 공백이 들어갔거나, Token이 만료되었거나 취소된 경우입니다.',
+      '"GitHub Token이 유효하지 않거나 만료되었습니다"는 대개 붙여넣을 때 공백이 들어갔거나, Token이 만료되었거나 취소된 경우입니다. 권한을 조정해도 해결되지 않으므로 Token을 새로 생성하세요.',
     githubTokenGuideNote4:
       'GitHub는 1년 동안 사용하지 않은 토큰을 자동으로 삭제합니다. 만료되면 여기서 삭제하고 새로 저장하면 됩니다.',
     githubTokenGuideWhereToPaste:
