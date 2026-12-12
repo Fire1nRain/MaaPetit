@@ -10,18 +10,25 @@
 //!    `DXGI_DesktopDup` 这类「抓桌面」的采集之外。游戏识别走的是按窗口采集，本身不受遮挡影响，
 //!    但 MaaFramework 的截图方法可回退到桌面级采集，此时置顶窗口会直接污染识别帧。
 //! 3. `WS_EX_LAYERED + LWA_ALPHA` —— 整窗不透明度。Tauri 没有跨平台窗口透明度 API，
-//!    这是 Windows 上唯一无需重建窗口的运行时方案。仅在透明度 < 100% 时才挂 `WS_EX_LAYERED`，
-//!    默认（100%）完全不动窗口样式，避免给 WebView2 引入不必要的合成路径风险。
+//!    这是 Windows 上唯一无需重建窗口的运行时方案。透明度 100% 且不开穿透时完全不动窗口样式，
+//!    避免给 WebView2 引入不必要的合成路径风险；但只要开了穿透，就必须挂 `WS_EX_LAYERED`
+//!    （命中测试只在分层窗口上认 `WS_EX_TRANSPARENT`），此时 alpha 设成 255 保持视觉不变。
 //!
 //! 置顶期间默认整窗点击穿透：点击直接落到下面的游戏里（摆作物、摆鲜花、点好感度都不会被
 //! 窗口吃掉），按住 `Alt` 临时恢复交互，松开立即回到穿透。穿透是唯一会被持久化的开关，
 //! 置顶与透明度都只是运行期状态。
 //!
-//! 两个 Win32 坑必须注意（都踩过）：
-//! 1. 改动 `GWL_EXSTYLE` 会让分层窗口丢掉 `SetLayeredWindowAttributes` 设过的整窗 alpha，
-//!    所以每次切穿透之后都要重设一次透明度，否则一按 Alt 就变回完全不透明；
-//! 2. 同步状态时也要读 `Alt` 当前状态，否则用户正按着 Alt 拖滑块，每次 sync 都会把窗口
-//!    重新锁成穿透，而跟踪线程以为「已经穿透了」，表现为 Alt 突然失效。
+//! 样式位全部由本模块自己管，**不要**改用 Tauri 的 `set_ignore_cursor_events` / `set_always_on_top`：
+//! tao 的实现走 `execute_in_thread` 异步投递，且 `apply_diff` 会用自己缓存的 `WindowFlags`
+//! 重算并整样式覆盖 `GWL_EXSTYLE`——它不知道 `WS_EX_LAYERED`，每次调用都会顺手把 alpha 抹掉，
+//! 并且因为是异步的，我们同步补设的 alpha 也可能被它随后覆盖。表现为「看着 80% 实际不透明」
+//! 与「透明度 100% 时穿透失效」。
+//!
+//! 另外两个 Win32 细节：
+//! 1. 改动 `GWL_EXSTYLE` 后必须 `SetWindowPos(SWP_FRAMECHANGED)`，否则新加的
+//!    `WS_EX_LAYERED` 不会立刻参与合成，alpha 看起来"没生效"；
+//! 2. 同一个窗口上连续两次改 `GWL_EXSTYLE`，后一次会把前一次设好的 alpha 清掉，
+//!    所以穿透位和 alpha 位必须**一次写完**。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -41,6 +48,38 @@ const MAX_OPACITY: f64 = 1.0;
 const CLICK_THROUGH_SUPPORTED: bool = true;
 #[cfg(not(target_os = "windows"))]
 const CLICK_THROUGH_SUPPORTED: bool = false;
+
+const GWL_EXSTYLE: i32 = -20;
+const WS_EX_TRANSPARENT: isize = 0x0000_0020;
+const WS_EX_LAYERED: isize = 0x0008_0000;
+const LWA_ALPHA: u32 = 0x0000_0002;
+
+/// 我们自己负责的两个扩展样式位。写入时只改这两位，其余位原样保留。
+const EX_STYLE_MASK: isize = WS_EX_TRANSPARENT | WS_EX_LAYERED;
+
+/// 目标扩展样式位：穿透用 `WS_EX_TRANSPARENT`，半透明用 `WS_EX_LAYERED`。
+///
+/// 注意 `WS_EX_LAYERED` 不只是给 alpha 用的：**Windows 的鼠标命中测试只在分层窗口上
+/// 认 `WS_EX_TRANSPARENT`**，非分层窗口上单设穿透位是无效的。所以只要开了穿透，
+/// 哪怕 alpha 是 100%，也必须挂上 `WS_EX_LAYERED` 并配一次 `SetLayeredWindowAttributes(255)`。
+/// tao 的 `set_ignore_cursor_events` 内部也是两个位一起置的。
+///
+/// 抽成纯函数是为了能在任意平台单测——真正的 Win32 调用没法在 CI 上验证，
+/// 但「该置哪些位」这个判断是所有 bug 的高发区，必须能测。
+fn desired_ex_bits(click_through: bool, alpha: f64) -> isize {
+    let mut bits = 0;
+    if click_through || alpha < 0.999 {
+        bits |= WS_EX_LAYERED;
+    }
+    if click_through {
+        bits |= WS_EX_TRANSPARENT;
+    }
+    bits
+}
+
+fn alpha_byte(alpha: f64) -> u8 {
+    (alpha.clamp(0.0, 1.0) * 255.0).round() as u8
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,12 +151,20 @@ mod win32_pin {
     use std::ffi::c_void;
     use tauri::WebviewWindow;
 
+    use super::{alpha_byte, desired_ex_bits, EX_STYLE_MASK, GWL_EXSTYLE, LWA_ALPHA, WS_EX_LAYERED};
+
     const WDA_NONE: u32 = 0x0000_0000;
     const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
-    const GWL_EXSTYLE: i32 = -20;
-    const WS_EX_LAYERED: isize = 0x0008_0000;
-    const LWA_ALPHA: u32 = 0x0000_0002;
     const VK_MENU: i32 = 0x12;
+
+    const HWND_TOPMOST: isize = -1;
+    const HWND_NOTOPMOST: isize = -2;
+
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
 
     #[cfg(target_pointer_width = "64")]
     #[link(name = "user32")]
@@ -139,6 +186,15 @@ mod win32_pin {
             -> i32;
         fn SetWindowDisplayAffinity(hwnd: *mut c_void, dw_affinity: u32) -> i32;
         fn GetAsyncKeyState(v_key: i32) -> i16;
+        fn SetWindowPos(
+            hwnd: *mut c_void,
+            hwnd_insert_after: *mut c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
     }
 
     fn hwnd_of(window: &WebviewWindow) -> Option<*mut c_void> {
@@ -168,25 +224,62 @@ mod win32_pin {
         }
     }
 
-    /// 整窗不透明度。`alpha >= 0.999` 时摘掉 `WS_EX_LAYERED`，让窗口回到默认合成路径。
-    pub fn set_window_alpha(window: &WebviewWindow, alpha: f64) {
+    /// 一次性同步「点击穿透 + 整窗 alpha」，返回是否改动了样式位。
+    ///
+    /// 必须自己写 `GWL_EXSTYLE`，不能用 Tauri 的 `set_ignore_cursor_events`：
+    /// tao 的实现走 `execute_in_thread` **异步**投递，且 `apply_diff` 里会用自己缓存的
+    /// `WindowFlags` 重算并**整样式覆盖** `GWL_EXSTYLE`——它不知道我们加的 `WS_EX_LAYERED`，
+    /// 于是每次切穿透都会顺手把 alpha 抹掉。这就是「置顶后看着 80% 实际不透明、
+    /// 按一下 Alt 才刷新回来」和「透明度 100% 时穿透失效」两个 bug 的共同根因。
+    ///
+    /// 自己单次写样式 + 主动 `SWP_FRAMECHANGED`，才能保证两位同时生效且顺序可控。
+    pub fn apply_appearance(window: &WebviewWindow, click_through: bool, alpha: f64) -> bool {
+        let Some(hwnd) = hwnd_of(window) else {
+            return false;
+        };
+        let want = desired_ex_bits(click_through, alpha);
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let changed = (style & EX_STYLE_MASK) != want;
+            if changed {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (style & !EX_STYLE_MASK) | want);
+                // 新加的 WS_EX_LAYERED 必须刷新一次窗口框架才会参与合成，否则 alpha 不生效。
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            if want & WS_EX_LAYERED != 0 {
+                SetLayeredWindowAttributes(hwnd, 0, alpha_byte(alpha), LWA_ALPHA);
+            }
+            changed
+        }
+    }
+
+    /// 自己设置顶，不走 tao。
+    ///
+    /// tao 的 `set_always_on_top` 同样是异步 `apply_diff`，会整样式覆盖 `GWL_EXSTYLE`，
+    /// 把刚设好的 `WS_EX_LAYERED` 一起冲掉。置顶状态我们完全自己管。
+    pub fn set_topmost(window: &WebviewWindow, topmost: bool) {
         let Some(hwnd) = hwnd_of(window) else {
             return;
         };
-        let clamped = alpha.clamp(0.0, 1.0);
+        let insert_after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
         unsafe {
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            if clamped >= 0.999 {
-                if style & WS_EX_LAYERED != 0 {
-                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & !WS_EX_LAYERED);
-                }
-                return;
-            }
-            if style & WS_EX_LAYERED == 0 {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
-            }
-            let byte = (clamped * 255.0).round().clamp(0.0, 255.0) as u8;
-            SetLayeredWindowAttributes(hwnd, 0, byte, LWA_ALPHA);
+            SetWindowPos(
+                hwnd,
+                insert_after as *mut c_void,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
         }
     }
 
@@ -201,8 +294,16 @@ mod win32_pin {
 
     pub fn set_capture_excluded(_window: &WebviewWindow, _excluded: bool) {}
 
-    /// 非 Windows 平台没有等价的整窗 alpha 接口，保持完全不透明。
-    pub fn set_window_alpha(_window: &WebviewWindow, _alpha: f64) {}
+    /// 非 Windows 平台没有等价的整窗 alpha / 穿透接口，置顶交给 Tauri 的跨平台实现。
+    pub fn apply_appearance(_window: &WebviewWindow, _click_through: bool, _alpha: f64) -> bool {
+        false
+    }
+
+    pub fn set_topmost(window: &WebviewWindow, topmost: bool) {
+        if let Err(error) = window.set_always_on_top(topmost) {
+            log::warn!("window_pin: set_always_on_top({}) failed: {}", topmost, error);
+        }
+    }
 
     pub fn is_alt_pressed() -> bool {
         false
@@ -210,24 +311,20 @@ mod win32_pin {
 }
 
 fn apply_window_state(window: &WebviewWindow, options: WindowPinOptions) {
-    if let Err(error) = window.set_always_on_top(options.enabled) {
-        log::warn!("window_pin: set_always_on_top({}) failed: {}", options.enabled, error);
-    }
-
+    win32_pin::set_topmost(window, options.enabled);
     win32_pin::set_capture_excluded(window, options.enabled);
 
     let alpha = if options.enabled { options.opacity } else { MAX_OPACITY };
     // 同步时也要看 Alt：否则用户正按着 Alt 拖透明度滑块，每次 sync 都会把窗口重新锁成穿透，
     // 而跟踪线程的 `last_ignore` 仍是 false，会以为「已经穿透了」而不再处理，导致 Alt 失效。
-    let ignore = options.enabled
+    let click_through = options.enabled
         && options.click_through
         && CLICK_THROUGH_SUPPORTED
         && !win32_pin::is_alt_pressed();
 
-    // 顺序不能反：改动 GWL_EXSTYLE 会让分层窗口丢掉 SetLayeredWindowAttributes 设过的 alpha，
-    // 所以必须先切穿透、再重设 alpha，否则一按 Alt 透明度就跳回完全不透明。
-    let _ = window.set_ignore_cursor_events(ignore);
-    win32_pin::set_window_alpha(window, alpha);
+    // 穿透位与 alpha 位在同一次样式写入里落定，不再分两次改 `GWL_EXSTYLE`
+    // （每次改动都会清掉分层窗口的 alpha，分两次就等于后一次一定失败）。
+    win32_pin::apply_appearance(window, click_through, alpha);
 }
 
 fn stop_tracker_locked(st: &mut PinState) {
@@ -239,7 +336,9 @@ fn stop_tracker_locked(st: &mut PinState) {
 fn ensure_tracker_running(app: &AppHandle) {
     let stop_flag = {
         let mut st = state_lock().lock().unwrap();
-        if !st.options.enabled || !st.options.click_through || !CLICK_THROUGH_SUPPORTED {
+        // 只要置顶就持续跑：除了处理 Alt，它还负责把被外部覆盖掉的样式位补回来
+        // （窗口 show/hide、最小化还原等 tao 操作都会整样式重写 `GWL_EXSTYLE`）。
+        if !st.options.enabled {
             stop_tracker_locked(&mut st);
             return;
         }
@@ -257,7 +356,6 @@ fn ensure_tracker_running(app: &AppHandle) {
     std::thread::Builder::new()
         .name("maapetit-window-pin".into())
         .spawn(move || {
-            let mut last_ignore: Option<bool> = None;
             while !stop_flag.load(Ordering::Acquire) {
                 let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) else {
                     break;
@@ -267,28 +365,26 @@ fn ensure_tracker_running(app: &AppHandle) {
                     let st = state_lock().lock().unwrap();
                     (st.options.enabled, st.options.click_through, st.options.opacity)
                 };
-                if !enabled || !click_through {
+                if !enabled {
                     break;
                 }
 
                 // 按住 Alt 时临时恢复交互，让用户能把窗口拖开、调透明度或取消置顶；
                 // 松手后立刻回到穿透状态，保证点击始终落在下面的游戏上。
-                let want_interactive = win32_pin::is_alt_pressed();
-                let ignore = !want_interactive;
-                if last_ignore != Some(ignore) {
-                    if window.set_ignore_cursor_events(ignore).is_ok() {
-                        last_ignore = Some(ignore);
-                        // 切换穿透会改写 GWL_EXSTYLE，分层窗口的 alpha 会被清掉，必须重设。
-                        win32_pin::set_window_alpha(&window, opacity);
-                    }
-                }
+                let ignore = click_through
+                    && CLICK_THROUGH_SUPPORTED
+                    && !win32_pin::is_alt_pressed();
+
+                // 幂等：样式位没漂移时只做一次廉价的 alpha 重设，不写样式、不刷框架，
+                // 因此不会产生闪烁；一旦被外部覆盖，这里会立刻把两位补回去。
+                win32_pin::apply_appearance(&window, ignore, opacity);
 
                 std::thread::sleep(Duration::from_millis(TRACKER_POLL_MS));
             }
 
             // 线程退出时兜底解除穿透，避免窗口被永久锁死。
             if let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) {
-                let _ = window.set_ignore_cursor_events(false);
+                win32_pin::apply_appearance(&window, false, MAX_OPACITY);
             }
         })
         .ok();
@@ -370,5 +466,44 @@ mod tests {
         assert!((default.opacity - MAX_OPACITY).abs() < f64::EPSILON);
         // 穿透是持久化的用户偏好，默认开启（置顶后才真正生效）。
         assert!(default.click_through);
+    }
+
+    #[test]
+    fn desired_bits_cover_every_combination() {
+        // 穿透 + 100%：必须两位都在。命中测试只在分层窗口上认 TRANSPARENT，
+        // 少挂 LAYERED 就是「透明度 100% 时穿透失效」那个 bug。
+        assert_eq!(
+            desired_ex_bits(true, 1.0),
+            WS_EX_TRANSPARENT | WS_EX_LAYERED
+        );
+        // 穿透 + 半透明：两位都要
+        assert_eq!(
+            desired_ex_bits(true, 0.8),
+            WS_EX_TRANSPARENT | WS_EX_LAYERED
+        );
+        // 半透明但不穿透
+        assert_eq!(desired_ex_bits(false, 0.8), WS_EX_LAYERED);
+        // 什么都不开：两位都不能留，窗口样式保持出厂状态
+        assert_eq!(desired_ex_bits(false, 1.0), 0);
+    }
+
+    #[test]
+    fn layered_is_kept_whenever_click_through_is_on() {
+        // 100% 且不穿透时才摘掉 LAYERED，避免 WebView2 白白走 DWM 的 alpha 合成路径。
+        assert_eq!(desired_ex_bits(false, 1.0) & WS_EX_LAYERED, 0);
+        assert_eq!(desired_ex_bits(false, 0.999) & WS_EX_LAYERED, 0);
+        assert_ne!(desired_ex_bits(false, 0.99) & WS_EX_LAYERED, 0);
+        // 只要开了穿透，LAYERED 必须跟着走，否则穿透位形同虚设。
+        assert_ne!(desired_ex_bits(true, 1.0) & WS_EX_LAYERED, 0);
+    }
+
+    #[test]
+    fn alpha_byte_maps_and_clamps() {
+        assert_eq!(alpha_byte(1.0), 255);
+        assert_eq!(alpha_byte(0.8), 204);
+        assert_eq!(alpha_byte(0.0), 0);
+        // 越界值不能变成负数或溢出
+        assert_eq!(alpha_byte(-3.0), 0);
+        assert_eq!(alpha_byte(9.0), 255);
     }
 }
