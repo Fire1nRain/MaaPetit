@@ -1329,8 +1329,8 @@ export default {
     githubTokenGuideFineStep5:
       'Enter any Token name, for example MaaPetit-Update. For Expiration, pick 90 days or 1 year. Under Repository access, choose Public repositories (read-only).',
     githubTokenGuideFineStep6:
-      'Under Permissions you normally do not need to select anything. If the token is still rejected after saving, enable Repository permissions → Contents → Read-only. Finally click Generate token and copy the string starting with github_pat_. It is shown only once, so copy it immediately.',
-    githubTokenGuideOpenLink: 'Open the GitHub token creation page (pre-filled)',
+      'Under Permissions you do not need to select anything: reading public release metadata falls under public read-only access and requires no extra permission. Finally click Generate token and copy the string starting with github_pat_. It is shown only once, so copy it immediately.',
+    githubTokenGuideOpenLink: 'Open the GitHub token creation page (name pre-filled)',
     githubTokenGuideClassicTitle: 'Option 2: classic token (quickest)',
     githubTokenGuideClassicStep1:
       'Go to Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic).',

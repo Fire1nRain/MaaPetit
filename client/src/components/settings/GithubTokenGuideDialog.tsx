@@ -6,9 +6,14 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { DialogFrame } from '@/components/ui/DialogFrame';
 import { isTauri } from '@/utils/paths';
 
-/** 预填参数的创建页面；参数名是 GitHub 的固定英文标识，不随界面语言变化。 */
+/**
+ * 预填名称的创建页面；参数名是 GitHub 的固定英文标识，不随界面语言变化。
+ *
+ * 只预填 `name`，不预填 `contents=read`：读取公开仓库的 Release 属于公开只读
+ * 范围，无需任何权限项，预填权限反而会让人误以为必须授权才能用。
+ */
 const CREATE_TOKEN_URL =
-  'https://github.com/settings/personal-access-tokens/new?name=MaaPetit-Update&contents=read';
+  'https://github.com/settings/personal-access-tokens/new?name=MaaPetit-Update';
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (

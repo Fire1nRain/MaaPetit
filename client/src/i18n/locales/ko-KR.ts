@@ -1321,8 +1321,8 @@ export default {
     githubTokenGuideFineStep5:
       '[토큰 이름]에 원하는 이름(예: MaaPetit-Update)을 입력합니다. [만료일]은 90일 또는 1년을 권장합니다. [리포지토리 액세스]에서 [공용 리포지토리](읽기 전용)를 선택합니다.',
     githubTokenGuideFineStep6:
-      '[권한]은 보통 아무것도 선택하지 않아도 됩니다. 저장 후에도 Token이 유효하지 않다고 나오면 [리포지토리 권한] → [Contents] → [읽기 전용]을 추가로 선택하세요. 마지막으로 [토큰 생성]을 클릭하고 github_pat_로 시작하는 문자열을 복사합니다. 이 값은 한 번만 표시되므로 즉시 복사해야 합니다.',
-    githubTokenGuideOpenLink: 'GitHub 토큰 생성 페이지 열기 (값 미리 입력됨)',
+      '[권한]에서는 아무것도 선택하지 않아도 됩니다. 공용 리포지토리의 릴리스 정보 읽기는 공개 읽기 전용 범위에 포함되므로 추가 권한이 필요하지 않습니다. 마지막으로 [토큰 생성]을 클릭하고 github_pat_로 시작하는 문자열을 복사합니다. 이 값은 한 번만 표시되므로 즉시 복사해야 합니다.',
+    githubTokenGuideOpenLink: 'GitHub 토큰 생성 페이지 열기 (이름 미리 입력됨)',
     githubTokenGuideClassicTitle: '방법 2: 클래식 토큰 (가장 간단)',
     githubTokenGuideClassicStep1:
       '[Developer settings] → [Personal access tokens] → [토큰(클래식)] → [새 토큰 생성(클래식)] 순서로 클릭합니다.',

@@ -1297,8 +1297,8 @@ export default {
     githubTokenGuideFineStep5:
       '「Token name」（令牌名称）填任意名称，例如 MaaPetit-Update；「Expiration」（过期时间）建议选 90 天或 1 年；「Repository access」（存储库访问权限）选「Public repositories」（公共存储库，只读）。',
     githubTokenGuideFineStep6:
-      '「Permissions」（权限）一般无需勾选。若保存后仍提示 Token 无效，再补勾「Repository permissions」→「Contents」→「Read-only」（只读）。最后点击「Generate token」（生成令牌），复制以 github_pat_ 开头的字符串——该值只显示一次，请立即复制。',
-    githubTokenGuideOpenLink: '打开 GitHub 创建页面（已预填参数）',
+      '「Permissions」（权限）无需勾选任何项目：读取公开存储库的发布信息属于公开只读范围，不需要额外权限。最后点击「Generate token」（生成令牌），复制以 github_pat_ 开头的字符串——该值只显示一次，请立即复制。',
+    githubTokenGuideOpenLink: '打开 GitHub 创建页面（已预填名称）',
     githubTokenGuideClassicTitle: '方式二：经典令牌（最省事）',
     githubTokenGuideClassicStep1:
       '「Developer settings」→「Personal access tokens」→「Tokens (classic)」（令牌（经典））→「Generate new token (classic)」（生成新令牌（经典））。',

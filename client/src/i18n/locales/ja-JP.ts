@@ -1332,8 +1332,8 @@ export default {
     githubTokenGuideFineStep5:
       '[トークン名] に任意の名前（例：MaaPetit-Update）を入力します。[有効期限] は 90 日か 1 年を推奨します。[リポジトリアクセス] では [パブリックリポジトリ]（読み取り専用）を選択します。',
     githubTokenGuideFineStep6:
-      '[アクセス許可] は通常、何も選択する必要はありません。保存後も Token が無効と表示される場合は、[リポジトリのアクセス許可] → [Contents] → [読み取り専用] を追加で有効にしてください。最後に [トークンの生成] をクリックし、github_pat_ で始まる文字列をコピーします。この値は一度しか表示されないため、すぐにコピーしてください。',
-    githubTokenGuideOpenLink: 'GitHub のトークン作成ページを開く（入力済み）',
+      '[アクセス許可] では何も選択する必要はありません。公開リポジトリのリリース情報の読み取りは公開・読み取り専用の範囲に含まれ、追加の権限は不要です。最後に [トークンの生成] をクリックし、github_pat_ で始まる文字列をコピーします。この値は一度しか表示されないため、すぐにコピーしてください。',
+    githubTokenGuideOpenLink: 'GitHub のトークン作成ページを開く（名前は入力済み）',
     githubTokenGuideClassicTitle: '方法 2：クラシックトークン（最も簡単）',
     githubTokenGuideClassicStep1:
       '[Developer settings] → [Personal access tokens] → [トークン (クラシック)] → [新しいトークンの生成 (クラシック)] の順にクリックします。',

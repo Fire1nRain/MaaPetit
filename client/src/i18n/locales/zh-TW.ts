@@ -1298,8 +1298,8 @@ export default {
     githubTokenGuideFineStep5:
       '「Token name」（權杖名稱）填寫任意名稱，例如 MaaPetit-Update；「Expiration」（到期日）建議選擇 90 天或 1 年；「Repository access」（儲存庫存取權限）選擇「Public repositories」（公開儲存庫，唯讀）。',
     githubTokenGuideFineStep6:
-      '「Permissions」（權限）一般無需勾選。若儲存後仍提示 Token 無效，再補勾「Repository permissions」→「Contents」→「Read-only」（唯讀）。最後點擊「Generate token」（產生權杖），複製以 github_pat_ 開頭的字串——該值只顯示一次，請立即複製。',
-    githubTokenGuideOpenLink: '開啟 GitHub 建立頁面（已預填參數）',
+      '「Permissions」（權限）無需勾選任何項目：讀取公開儲存庫的發佈資訊屬於公開唯讀範圍，不需要額外權限。最後點擊「Generate token」（產生權杖），複製以 github_pat_ 開頭的字串——該值只顯示一次，請立即複製。',
+    githubTokenGuideOpenLink: '開啟 GitHub 建立頁面（已預填名稱）',
     githubTokenGuideClassicTitle: '方式二：經典權杖（最省事）',
     githubTokenGuideClassicStep1:
       '「Developer settings」→「Personal access tokens」→「Tokens (classic)」（權杖（經典））→「Generate new token (classic)」（產生新權杖（經典））。',
