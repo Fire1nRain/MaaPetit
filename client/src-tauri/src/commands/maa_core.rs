@@ -2545,6 +2545,47 @@ pub fn maa_get_cached_image(
     get_cached_image_impl(&state, &instance_id)
 }
 
+/// 抓取一帧并返回原始画面尺寸，供客户端在连接窗口/启动自动流时识别画面比例。
+///
+/// 这里只返回宽高，不把整张 PNG 传给前端；PNG IHDR 固定在偏移 16..24。
+#[tauri::command]
+pub fn maa_capture_frame_size(
+    state: State<Arc<MaaState>>,
+    instance_id: String,
+) -> Result<[u32; 2], String> {
+    let instances = state
+        .instances
+        .lock()
+        .map_err(|e| e.to_string())?;
+    let instance = instances
+        .get(&instance_id)
+        .ok_or("Instance not found")?;
+    let controller = instance
+        .controller
+        .as_ref()
+        .ok_or("Controller not connected")?;
+
+    let id = controller
+        .post_screencap()
+        .map_err(|e| e.to_string())?;
+    if !controller.wait(id).succeeded() {
+        return Err("截图失败，无法识别游戏画面比例".to_string());
+    }
+    let buffer = controller.cached_image().map_err(|e| e.to_string())?;
+    let data = buffer
+        .to_vec()
+        .ok_or("Failed to convert image buffer".to_string())?;
+    if data.len() < 24 || &data[..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err("截图数据不是有效的 PNG".to_string());
+    }
+    let width = u32::from_be_bytes([data[16], data[17], data[18], data[19]]);
+    let height = u32::from_be_bytes([data[20], data[21], data[22], data[23]]);
+    if width == 0 || height == 0 {
+        return Err("截图尺寸无效".to_string());
+    }
+    Ok([width, height])
+}
+
 /// 订阅实例的实时截图（后端统一驱动截图循环）
 ///
 /// 多个客户端可同时订阅同一实例，后端按最快订阅者的帧率驱动唯一一份截图循环。

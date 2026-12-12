@@ -3113,7 +3113,7 @@ class CoastalFishingAction(CustomAction):
             except (ValueError, RuntimeError) as exc:
                 runtime.log(f"焕彩截图目录无效，本次不保存截图：{exc}")
         footprints_vision = (
-            CollectionAssistVision()
+            CollectionAssistVision(horizontal_scale_fn=lambda: runtime.capture_horizontal_scale)
             if (not patrol_only and bool(params.get("auto_claim_footprints", False)))
             else None
         )

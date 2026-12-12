@@ -213,7 +213,9 @@ class CookingVision:
         self._image_root = image_root
         self._horizontal_scale_fn = horizontal_scale_fn
         self._scaled_cache: dict[tuple[int, float], Frame] = {}
+        self._mask_cache: dict[tuple[int, float], Frame] = {}
         self._title_cache: dict[float, _RewardTitleTemplates] = {}
+        self._skip_cache: dict[float, _SkipTemplates] = {}
         self._skip: _SkipTemplates | None = None
         self._reward_title: _RewardTitleTemplates | None = None
         self._continue_gray: Frame | None = None
@@ -246,6 +248,53 @@ class CookingVision:
         if cached is None:
             cached = anisotropic_scale(template, scale_x=scale)
             self._scaled_cache[key] = cached
+        return cached
+
+    def _scaled_mask(self, mask: Frame | None) -> Frame | None:
+        """Narrow a binary 0/255 mask in lockstep with its template.
+
+        `cv2.matchTemplate(..., mask=...)` requires the mask and template to have exactly
+        the same size. Nearest-neighbour keeps the mask binary instead of producing the
+        intermediate greys `INTER_AREA` would introduce.
+        """
+        if mask is None:
+            return None
+        scale = self.horizontal_scale()
+        if scale >= 0.999:
+            return mask
+        key = (id(mask), scale)
+        cached = self._mask_cache.get(key)
+        if cached is None:
+            width = max(1, round(mask.shape[1] * scale))
+            cached = np.ascontiguousarray(
+                cv2.resize(mask, (width, mask.shape[0]), interpolation=cv2.INTER_NEAREST)
+            )
+            self._mask_cache[key] = cached
+        return cached
+
+    def _scaled_bool_mask(self, mask: MaskBool | None) -> MaskBool | None:
+        scaled = self._scaled_mask(mask.astype(np.uint8) * 255) if mask is not None else None
+        return None if scaled is None else scaled.astype(bool)
+
+    def _scaled_skip(self) -> _SkipTemplates | None:
+        """Skip templates *and their masks* re-baked for the current horizontal squeeze."""
+        skip = self._skip
+        if skip is None:
+            return None
+        scale = self.horizontal_scale()
+        if scale >= 0.999:
+            return skip
+        cached = self._skip_cache.get(scale)
+        if cached is None:
+            cached = _SkipTemplates(
+                esc_bgr=self._scaled(skip.esc_bgr),
+                esc_mask3=self._scaled_mask(skip.esc_mask3),
+                icon_gray=self._scaled(skip.icon_gray),
+                icon_alpha=self._scaled_mask(skip.icon_alpha),
+                icon_fill_mask=self._scaled_bool_mask(skip.icon_fill_mask),
+                icon_outline_mask=self._scaled_bool_mask(skip.icon_outline_mask),
+            )
+            self._skip_cache[scale] = cached
         return cached
 
     def _scaled_reward_title(self) -> _RewardTitleTemplates | None:
@@ -402,12 +451,11 @@ class CookingVision:
 
     def detect_skip(self, frame: Frame) -> CookingHit | None:
         """Detect top-right `[Esc] 跳过 ⏭` on the cooking cutscene."""
-        skip = self._skip
+        skip = self._scaled_skip()
         if skip is None or frame.ndim != 3:
             return None
-        esc_bgr = self._scaled(skip.esc_bgr)
-        esc_mask3 = skip.esc_mask3
-        icon_gray = self._scaled(skip.icon_gray)
+        esc_bgr, esc_mask3 = skip.esc_bgr, skip.esc_mask3
+        icon_gray = skip.icon_gray
         if esc_bgr is None or icon_gray is None:
             return None
         scale = self.horizontal_scale()

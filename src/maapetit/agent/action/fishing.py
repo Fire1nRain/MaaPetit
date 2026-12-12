@@ -170,7 +170,7 @@ class FishingAction(CustomAction):
         auto_aim = bool(params.get("auto_aim", True))
         record_harvest = bool(params.get("record_harvest", True))
         footprints_vision = (
-            CollectionAssistVision()
+            CollectionAssistVision(horizontal_scale_fn=lambda: runtime.capture_horizontal_scale)
             if bool(params.get("auto_claim_footprints", False))
             else None
         )

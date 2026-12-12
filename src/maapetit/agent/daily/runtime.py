@@ -19,7 +19,6 @@ from maapetit.agent.game_view import (
     display_profile,
     parse_game_frame,
 )
-from maapetit.agent.display_detect import describe_viewport, profile_label, remember_display_profile
 from maapetit.agent.message_log import write_message
 from maapetit.agent.navigation.controller import ForegroundInput, scroll_controller, swipe_controller
 from maapetit.agent.task_control import active_session, task_time
@@ -137,7 +136,6 @@ class Runtime:
         self.game_keys = GameKeys(context)
         self._evidence = session.evidence if session else FailureEvidence()
         self._input: ForegroundInput | None = None
-        self._profile_synced = False
         from .ui import GameUI
         self.ui = GameUI(self)
 
@@ -217,35 +215,8 @@ class Runtime:
             session.evidence.remember_frame(normalized, generation)
         self.frame_viewport = viewport
         self._viewport_generation = generation
-        self._sync_display_profile(viewport)
         record_perf_sample("capture", elapsed_ms, frame_wh=viewport.frame_size)
         return normalized
-
-    def _sync_display_profile(self, viewport: GameViewport) -> None:
-        """Adopt the profile the capture actually belongs to.
-
-        `parse_game_frame` already derives the geometry from the frame, so this only
-        aligns the recorded option with reality: the rest of the task (and the client's
-        dropdown, via MXU's config) then describes the window the user is really using.
-        """
-        detected = viewport.detected_profile
-        if detected == self.display_profile:
-            return
-        previous = self.display_profile
-        self.display_profile = detected
-        session = active_session()
-        if session is None:
-            # No task session (unit tests, ad-hoc probes): adopt the geometry silently.
-            return
-        session.display_profile = detected
-        if self._profile_synced:
-            return
-        self._profile_synced = True
-        remember_display_profile(ROOT, detected)
-        self.log(
-            f"已自动识别游戏画面为 {describe_viewport(viewport)}，"
-            f"画面配置由「{profile_label(previous)}」切换为「{profile_label(detected)}」。"
-        )
 
     @property
     def viewport(self) -> GameViewport:

@@ -1404,7 +1404,6 @@ class Exploration(Runtime):
         self.frame_viewport = viewport
         session = active_session()
         self._viewport_generation = session.generation if session is not None else None
-        self._sync_display_profile(viewport)
         return viewport.normalize(frame)
 
     def _advance_dialogue(self, adapter: ForegroundInput, foreground: bool, *, prefer_bg_click: bool = False) -> bool:
@@ -1848,7 +1847,9 @@ class Exploration(Runtime):
         claim_helpers = None
         if footprints_on or encyclopedia_on:
             from maapetit.agent import claim_assist as claim_helpers
-            self._collection_vision = claim_helpers.CollectionAssistVision()
+            self._collection_vision = claim_helpers.CollectionAssistVision(
+                horizontal_scale_fn=lambda: self.capture_horizontal_scale
+            )
             if not self._collection_vision.ready:
                 self.log("缺少橙色礼物角标模板（resource/image/ui/gift_badge.png），足迹手册/万象收藏自动领取将跳过。")
                 footprints_on = False
@@ -2928,7 +2929,11 @@ class Exploration(Runtime):
                         and frame is not None
                         and adapter.foreground()
                         and not self.stopped
-                        and self._collection_vision.has_footprints_cue(frame, badges=shared_badges)
+                        and self._collection_vision.has_footprints_cue(
+                            frame,
+                            badges=shared_badges,
+                            horizontal_scale=self.capture_horizontal_scale,
+                        )
                     ):
                         hdr_sig = self._collection_vision.header_signature(
                             frame, claim_helpers.FOOTPRINTS_HEADER_ROI

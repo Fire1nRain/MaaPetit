@@ -378,6 +378,7 @@ pub fn run() {
             commands::maa_core::maa_post_click,
             commands::maa_core::maa_post_screencap,
             commands::maa_core::maa_get_cached_image,
+            commands::maa_core::maa_capture_frame_size,
             commands::maa_core::maa_screenshot_subscribe,
             commands::maa_core::maa_screenshot_unsubscribe,
             commands::maa_core::set_hdr_capture_settings,

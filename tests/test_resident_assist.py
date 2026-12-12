@@ -10,7 +10,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from maapetit.agent.game_view import GameViewport
+from maapetit.agent.game_view import GameViewport, panel_x
 from maapetit.agent.claim_assist import (
     CollectionAssistVision,
     ENCYCLOPEDIA_CAPSULE_ROI,
@@ -1489,6 +1489,27 @@ class TestResidentCollectionClaimAssist(unittest.TestCase):
         )
         self.assertEqual(got_stuck_group, 0)
         self.assertEqual(len(stuck_clicks), 1)
+
+
+    def test_footprints_sidebar_cue_is_found_after_panel_mapping(self) -> None:
+        """On 21:9 the sidebar moves towards the centre; the raw 16:9 ROI misses it."""
+        if not self.vision.ready:
+            self.skipTest("gift_badge template missing")
+        tpl = self.vision.badge_template
+        assert tpl is not None
+        th, tw = tpl.shape[:2]
+        scale = 0.7442  # 3440x1440
+        frame = np.full((720, 1280, 3), (60, 70, 80), dtype=np.uint8)
+        sx = panel_x(FOOTPRINTS_SIDEBAR_ROI[0] + 20, scale)
+        sy = FOOTPRINTS_SIDEBAR_ROI[1] + 50
+        frame[sy : sy + th, sx : sx + tw] = tpl
+        badges = self.vision.scan_gift_badges(frame)
+        self.assertTrue(badges)
+        # The un-mapped 16:9 ROI misses the badge; the mapped ROI sees it.
+        self.assertFalse(self.vision.has_footprints_cue(frame, badges=badges, horizontal_scale=1.0))
+        self.assertTrue(
+            self.vision.has_footprints_cue(frame, badges=badges, horizontal_scale=scale)
+        )
 
 
 def _make_dialogue_text_frame(seed: int) -> np.ndarray:

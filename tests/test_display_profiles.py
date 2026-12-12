@@ -13,7 +13,6 @@ import numpy as np
 from maapetit.agent.daily.exploration import ARROW_ROI, DialogueDetector, Exploration, QUOTE_ROI
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent import fishing_vision as fv_mod
-from maapetit.agent.display_detect import remember_display_profile
 from maapetit.agent.game_view import (
     DisplayProfile,
     GameFrameSizeError,
@@ -74,7 +73,10 @@ class TestDisplayProfiles(unittest.TestCase):
         # itself instead of aborting the task with a hint.
         runtime.controller.cached_image = np.full((720, 1152, 3), 60, dtype=np.uint8)
         self.assertEqual(runtime.capture().shape, (720, 1280, 3))
-        self.assertEqual(runtime.display_profile, DisplayProfile.FULLSCREEN)
+        # The configured option stays authoritative for the agent; only the geometry
+        # inferred from this frame changes. The client writes the option at connect / flow start.
+        self.assertEqual(runtime.display_profile, DisplayProfile.WINDOWED)
+        self.assertEqual(runtime.frame_viewport.detected_profile, DisplayProfile.FULLSCREEN)
         self.assertAlmostEqual(runtime.capture_vertical_scale, 0.9, places=3)
 
     def test_fullscreen_normalizes_native_capture_and_inverse_maps_click(self):
@@ -393,25 +395,36 @@ class TestUltrawideAnchorMapping(unittest.TestCase):
         self.assertEqual(runtime._search_roi((830, 340, 50, 180), "auto"), [830, 340, 50, 180])
 
 
-class TestDisplayAutoDetectPersistence(unittest.TestCase):
-    def test_detected_profile_is_written_back_into_the_mxu_config(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "config").mkdir()
-            path = root / "config" / "mxu-MaaPetit.json"
-            path.write_text(
-                json.dumps({"globalOptionValues": {"GameDisplayProfile": {"type": "select", "caseName": "Windowed16x9"}}}),
-                encoding="utf-8",
-            )
-            self.assertTrue(remember_display_profile(root, DisplayProfile.ULTRAWIDE))
-            data = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual(data["globalOptionValues"]["GameDisplayProfile"]["caseName"], "Ultrawide")
-            # Second call is a no-op.
-            self.assertFalse(remember_display_profile(root, DisplayProfile.ULTRAWIDE))
+class TestDisplayConfigIsReadOnly(unittest.TestCase):
+    """The agent reads the option the app saved; it never rewrites it during recognition."""
 
-    def test_missing_config_is_not_an_error(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            self.assertFalse(remember_display_profile(Path(tmp), DisplayProfile.ULTRAWIDE))
+    def test_capture_does_not_adopt_or_persist_a_different_profile(self):
+        manifest = json.loads((ROOT / "options" / "Runtime.json").read_text(encoding="utf-8"))
+        option = manifest["option"]["GameDisplayProfile"]
+        case = next(item for item in option["cases"] if item["name"] == DisplayProfile.WINDOWED)
+        nodes = {
+            name: {"action": {"type": "Custom", "param": override}}
+            for name, override in case["pipeline_override"].items()
+        }
+        capture = np.full((1440, 3440, 3), 60, dtype=np.uint8)
+        job = Mock(succeeded=True)
+        job.wait.return_value = job
+        context = SimpleNamespace(
+            get_node_data=nodes.get,
+            tasker=SimpleNamespace(
+                controller=SimpleNamespace(
+                    post_screencap=Mock(return_value=job),
+                    cached_image=capture,
+                    post_click=Mock(return_value=job),
+                ),
+                stopping=False,
+            ),
+        )
+        runtime = Runtime(context)
+        runtime.capture()
+        self.assertEqual(runtime.display_profile, DisplayProfile.WINDOWED)
+        self.assertEqual(runtime.frame_viewport.detected_profile, DisplayProfile.ULTRAWIDE)
+        self.assertFalse(hasattr(runtime, "_sync_display_profile"))
 
 class TestUltrawideEndToEnd(unittest.TestCase):
     """Render a 16:9 screen into the centred band of a 21:9 capture and detect it back.

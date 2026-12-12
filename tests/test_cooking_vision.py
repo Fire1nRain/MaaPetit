@@ -1257,5 +1257,47 @@ class TestCookingVision(unittest.TestCase):
         self.assertEqual(len(rt_dim.clicks), 1)
 
 
+class TestCookingSkipMasksOnUltrawide(unittest.TestCase):
+    """Esc/icon masks must be resized with their templates on a squeezed frame."""
+
+    SCALE = 0.7442  # 3440x1440
+
+    def test_detect_skip_does_not_crash_with_a_squeezed_template(self):
+        vision = CookingVision(horizontal_scale_fn=lambda: self.SCALE)
+        self.assertTrue(vision.skip_ready)
+        frame = np.full((720, 1280, 3), 90, dtype=np.uint8)
+        # Before the fix this raised cv2.error: template size != mask size.
+        self.assertIsNone(vision.detect_skip(frame))
+        skip = vision._scaled_skip()
+        self.assertEqual(skip.esc_bgr.shape[:2], skip.esc_mask3.shape[:2])
+        self.assertEqual(skip.icon_gray.shape[:2], skip.icon_alpha.shape[:2])
+        if skip.icon_fill_mask is not None:
+            self.assertEqual(skip.icon_fill_mask.shape, skip.icon_gray.shape[:2])
+            self.assertEqual(skip.icon_outline_mask.shape, skip.icon_gray.shape[:2])
+
+    def test_skip_is_detected_on_a_squeezed_hud(self):
+        """The ESC prompt is HUD-anchored: position and template both scale horizontally."""
+        from maapetit.agent.game_view import hud_x
+        from maapetit.agent.vision import anisotropic_scale
+
+        vision = CookingVision(horizontal_scale_fn=lambda: self.SCALE)
+        tpl_dir = ROOT / "resource" / "image" / "exploration"
+        esc = cv2.imdecode(
+            np.fromfile(str(tpl_dir / "cook_skip_esc.png"), dtype=np.uint8), cv2.IMREAD_UNCHANGED
+        )
+        icon = cv2.imdecode(
+            np.fromfile(str(tpl_dir / "cook_skip_icon.png"), dtype=np.uint8), cv2.IMREAD_UNCHANGED
+        )
+        frame = np.full((720, 1280, 3), (45, 130, 65), dtype=np.uint8)
+        _paste_rgba(frame, anisotropic_scale(esc, scale_x=self.SCALE), hud_x(1127, self.SCALE), 31)
+        _paste_rgba(frame, anisotropic_scale(icon, scale_x=self.SCALE), hud_x(1229, self.SCALE), 30)
+        hit = vision.detect_skip(frame)
+        self.assertIsNotNone(hit)
+        assert hit is not None
+        self.assertEqual(hit.kind, "skip")
+        # A detector that ignores the squeeze cannot match either element.
+        self.assertIsNone(CookingVision().detect_skip(frame))
+
+
 if __name__ == "__main__":
     unittest.main()
