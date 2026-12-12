@@ -224,6 +224,15 @@ class TestDisplayProfiles(unittest.TestCase):
             self.assertAlmostEqual(viewport.horizontal_scale, 1.0, places=6)
             self.assertEqual(content.shape[1], 2560)
 
+    def test_dark_scene_edges_are_not_mistaken_for_pillarbox(self):
+        for bar in (500, 760):
+            capture = np.full((1440, 3440, 3), 60, dtype=np.uint8)
+            capture[:, :bar] = 0
+            capture[:, 3440 - bar:] = 0
+            viewport, _ = parse_game_frame(capture, DisplayProfile.ULTRAWIDE)
+            self.assertEqual(viewport.left, 0)
+            self.assertEqual(viewport.content_size, (3440, 1440))
+
     def test_one_sided_dark_region_is_scene_content_not_pillarbox(self):
         capture = np.full((1440, 3440, 3), 60, dtype=np.uint8)
         capture[:, :600] = 0

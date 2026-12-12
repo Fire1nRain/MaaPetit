@@ -203,7 +203,13 @@ def _strip_pillarbox(frame: Frame) -> tuple[int, Frame]:
         return 0, frame
     while right > left and _dark_bar(frame[:, right - 1:right]):
         right -= 1
-    if right - left < min_px * 4:
+    stripped = right - left
+    if stripped < min_px * 4:
+        return 0, frame
+    # Only accept bars that leave a known UI aspect behind. A night scene, a tunnel or a
+    # vignette also darkens both edges, and cropping those would shift every coordinate.
+    stripped_dev = (stripped / height) / REFERENCE_ASPECT
+    if min(abs(stripped_dev - 1.0), abs(stripped_dev - FULLSCREEN_RATIO_DEV)) > RATIO_TOLERANCE:
         return 0, frame
     return left, frame[:, left:right]
 
