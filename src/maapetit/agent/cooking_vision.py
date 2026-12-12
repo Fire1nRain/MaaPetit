@@ -26,6 +26,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import overload
 
 import cv2
 import numpy as np
@@ -261,6 +262,12 @@ class CookingVision:
         except Exception:
             return 1.0
 
+    @overload
+    def _scaled(self, template: Frame) -> Frame: ...
+
+    @overload
+    def _scaled(self, template: None) -> None: ...
+
     def _scaled(self, template: Frame | None) -> Frame | None:
         """Narrow a template by the current horizontal squeeze (cached per scale)."""
         if template is None:
@@ -274,6 +281,12 @@ class CookingVision:
             cached = anisotropic_scale(template, scale_x=scale)
             self._scaled_cache[key] = cached
         return cached
+
+    @overload
+    def _scaled_mask(self, mask: Frame) -> Frame: ...
+
+    @overload
+    def _scaled_mask(self, mask: None) -> None: ...
 
     def _scaled_mask(self, mask: Frame | None) -> Frame | None:
         """Narrow a binary 0/255 mask in lockstep with its template.

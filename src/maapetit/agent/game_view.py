@@ -476,7 +476,8 @@ def search_roi(runtime: Any, roi: tuple[int, int, int, int]) -> tuple[int, int, 
     """Resolve a 1280x720 search ROI against the runtime's current capture geometry."""
     helper = getattr(runtime, "anchor_roi", None)
     if callable(helper):
-        return tuple(helper(roi))  # type: ignore[return-value]
+        x, y, w, h = (int(v) for v in helper(roi))
+        return (x, y, w, h)
     return _runtime_viewport(runtime).anchor_roi(roi)
 
 

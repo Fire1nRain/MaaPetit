@@ -702,7 +702,8 @@ class _ClaimDriver:
 
     def viewport(self) -> GameViewport:
         """Geometry of the last capture, or the 16:9 reference when unknown."""
-        return getattr(self.runtime, "frame_viewport", None) or REFERENCE_VIEWPORT
+        viewport = getattr(self.runtime, "frame_viewport", None)
+        return viewport if isinstance(viewport, GameViewport) else REFERENCE_VIEWPORT
 
     def horizontal_scale(self) -> float:
         """Horizontal squeeze of the normalized frame this driver is acting on."""
