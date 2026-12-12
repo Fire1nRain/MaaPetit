@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
-import { Pin, PinOff } from 'lucide-react';
+import { AlertTriangle, Pin, PinOff } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { useAppStore } from '@/stores/appStore';
@@ -9,8 +9,10 @@ import { ModalPortal } from '@/components/ui/Modal';
 import { SwitchTrack } from '@/components/ui/SwitchTrack';
 
 /**
- * 状态栏「窗口置顶（Pin）」入口：一键置顶主窗口，并在弹层里调节置顶态透明度与
- * 自动化期间的鼠标穿透。弹层朝上展开，避免盖住状态栏上方的操作区。
+ * 状态栏「窗口置顶（Pin）」入口。
+ *
+ * 置顶后整窗鼠标穿透是固定行为，因此弹层里必须把「按住 Alt 才能操作窗口」写得足够显眼——
+ * 这是玩家解除置顶的唯一入口，藏起来等于把人锁在点不动的窗口里。
  */
 export function WindowPinControl() {
   const { t } = useTranslation();
@@ -99,7 +101,7 @@ export function WindowPinControl() {
             role="dialog"
             aria-label={t('windowPin.title')}
             style={{ right: position.right, bottom: position.bottom }}
-            className="fixed z-[300] w-64 rounded-lg border border-border-strong bg-bg-elevated shadow-xl p-3 space-y-3 text-xs text-text-secondary"
+            className="fixed z-[300] w-[19rem] rounded-lg border border-border-strong bg-bg-elevated shadow-xl p-3 space-y-3 text-xs text-text-secondary"
           >
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-text-primary">{t('windowPin.title')}</span>
@@ -116,6 +118,26 @@ export function WindowPinControl() {
             </div>
 
             <p className="leading-relaxed text-text-muted">{t('windowPin.hint')}</p>
+
+            {/* 置顶后整窗穿透，这里是唯一的解除入口，必须一眼能看到 */}
+            <div
+              className={clsx(
+                'rounded-md border px-2.5 py-2 space-y-1',
+                pinned
+                  ? 'border-warning/60 bg-warning/15 text-warning'
+                  : 'border-warning/35 bg-warning/10 text-warning',
+              )}
+            >
+              <div className="flex items-center gap-1.5 font-semibold">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{t('windowPin.altTitle')}</span>
+              </div>
+              <p className="leading-relaxed text-text-secondary">
+                {t('windowPin.altHintBefore')}
+                <kbd className="mp-kbd mx-1 !h-5 !px-1.5 !rounded-[4px] align-middle">Alt</kbd>
+                {t('windowPin.altHintAfter')}
+              </p>
+            </div>
 
             <div className={clsx('space-y-1', !pinned && 'opacity-50')}>
               <div className="flex items-center justify-between">
@@ -136,23 +158,7 @@ export function WindowPinControl() {
               />
             </div>
 
-            <div className={clsx('space-y-1', !pinned && 'opacity-50')}>
-              <div className="flex items-center justify-between gap-2">
-                <span>{t('windowPin.clickThrough')}</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={windowPin.clickThrough}
-                  disabled={!pinned}
-                  onClick={() => setWindowPin({ clickThrough: !windowPin.clickThrough })}
-                  className="inline-flex items-center disabled:cursor-not-allowed"
-                  title={t('windowPin.clickThroughHint')}
-                >
-                  <SwitchTrack checked={windowPin.clickThrough} compact />
-                </button>
-              </div>
-              <p className="leading-relaxed text-text-muted">{t('windowPin.clickThroughHint')}</p>
-            </div>
+            <p className="leading-relaxed text-text-muted">{t('windowPin.noPersistHint')}</p>
           </div>
         </ModalPortal>
       )}

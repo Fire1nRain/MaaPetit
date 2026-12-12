@@ -13,8 +13,10 @@
 //!    这是 Windows 上唯一无需重建窗口的运行时方案。仅在透明度 < 100% 时才挂 `WS_EX_LAYERED`，
 //!    默认（100%）完全不动窗口样式，避免给 WebView2 引入不必要的合成路径风险。
 //!
-//! 鼠标穿透只作为「自动化运行期间的保险」：默认自动化运行时整窗穿透（不拦截借用的系统光标点击），
-//! 按住 `Alt` 临时恢复交互；自动化结束由前端把 `click_through` 置回 false，窗口立即恢复可点击。
+//! 鼠标穿透是「置顶态的固定行为」，不是可选开关：置顶后整窗不接收任何鼠标点击，
+//! 点击直接落到下面的游戏里（摆作物、摆鲜花、点好感度都不会被窗口吃掉）；
+//! 按住 `Alt` 临时恢复交互，松开立即回到穿透。这是玩家解除置顶的唯一入口，
+//! 前端弹层必须把这一点写清楚。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -28,6 +30,13 @@ const TRACKER_POLL_MS: u64 = 55;
 const MIN_OPACITY: f64 = 0.40;
 const MAX_OPACITY: f64 = 1.0;
 
+/// 穿透 + Alt 解锁依赖 `GetAsyncKeyState`，只有 Windows 能实现。
+/// 其它平台如果也把窗口锁成穿透，用户将没有任何办法解除——所以直接关掉这个能力。
+#[cfg(target_os = "windows")]
+const CLICK_THROUGH_SUPPORTED: bool = true;
+#[cfg(not(target_os = "windows"))]
+const CLICK_THROUGH_SUPPORTED: bool = false;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowPinOptions {
@@ -36,9 +45,6 @@ pub struct WindowPinOptions {
     /// 置顶态整窗不透明度（0.40 - 1.0），1.0 表示完全不透明
     #[serde(default = "default_opacity")]
     pub opacity: f64,
-    /// 置顶态整窗鼠标穿透（按住 Alt 临时恢复交互）
-    #[serde(default)]
-    pub click_through: bool,
 }
 
 fn default_opacity() -> f64 {
@@ -50,7 +56,6 @@ impl Default for WindowPinOptions {
         Self {
             enabled: false,
             opacity: MAX_OPACITY,
-            click_through: false,
         }
     }
 }
@@ -64,7 +69,6 @@ impl WindowPinOptions {
             } else {
                 MAX_OPACITY
             },
-            click_through: self.click_through,
         }
     }
 }
@@ -202,10 +206,10 @@ fn apply_window_state(window: &WebviewWindow, options: WindowPinOptions) {
         if options.enabled { options.opacity } else { MAX_OPACITY },
     );
 
-    // 未置顶或未开启穿透时，必须显式解除穿透，否则窗口会停留在「点不动」的状态。
-    if !options.enabled || !options.click_through {
-        let _ = window.set_ignore_cursor_events(false);
-    }
+    // 置顶态一律穿透，点击直接落到下面的游戏；取消置顶必须显式解除，
+    // 否则窗口会停留在「点不动」的状态。先设一次再交给跟踪线程维护，
+    // 避免从「可点击」切到「穿透」之间出现一段能误点到窗口的空档。
+    let _ = window.set_ignore_cursor_events(options.enabled && CLICK_THROUGH_SUPPORTED);
 }
 
 fn stop_tracker_locked(st: &mut PinState) {
@@ -217,7 +221,7 @@ fn stop_tracker_locked(st: &mut PinState) {
 fn ensure_tracker_running(app: &AppHandle) {
     let stop_flag = {
         let mut st = state_lock().lock().unwrap();
-        if !st.options.enabled || !st.options.click_through {
+        if !st.options.enabled || !CLICK_THROUGH_SUPPORTED {
             stop_tracker_locked(&mut st);
             return;
         }
@@ -241,16 +245,16 @@ fn ensure_tracker_running(app: &AppHandle) {
                     break;
                 };
 
-                let (enabled, click_through) = {
+                let enabled = {
                     let st = state_lock().lock().unwrap();
-                    (st.options.enabled, st.options.click_through)
+                    st.options.enabled
                 };
-                if !enabled || !click_through {
+                if !enabled {
                     break;
                 }
 
                 // 按住 Alt 时临时恢复交互，让用户能把窗口拖开或取消置顶；
-                // 松手后立刻回到穿透状态，保证借用的系统光标不会点到窗口上。
+                // 松手后立刻回到穿透状态，保证点击始终落在下面的游戏上。
                 let want_interactive = win32_pin::is_alt_pressed();
                 let ignore = !want_interactive;
                 if last_ignore != Some(ignore) {
@@ -277,7 +281,7 @@ pub fn sync_window_pin(app: AppHandle, options: WindowPinOptions) -> Result<(), 
     {
         let mut st = state_lock().lock().unwrap();
         st.options = options;
-        if !options.enabled || !options.click_through {
+        if !options.enabled {
             stop_tracker_locked(&mut st);
         }
     }
@@ -312,7 +316,6 @@ mod tests {
         let low = WindowPinOptions {
             enabled: true,
             opacity: 0.05,
-            click_through: false,
         }
         .normalized();
         assert!((low.opacity - MIN_OPACITY).abs() < f64::EPSILON);
@@ -320,11 +323,10 @@ mod tests {
         let high = WindowPinOptions {
             enabled: true,
             opacity: 4.0,
-            click_through: true,
         }
         .normalized();
         assert!((high.opacity - MAX_OPACITY).abs() < f64::EPSILON);
-        assert!(high.click_through);
+        assert!(high.enabled);
     }
 
     #[test]
@@ -332,9 +334,16 @@ mod tests {
         let nan = WindowPinOptions {
             enabled: true,
             opacity: f64::NAN,
-            click_through: false,
         }
         .normalized();
         assert!((nan.opacity - MAX_OPACITY).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn default_state_is_unpinned_and_opaque() {
+        // 置顶与透明度都不持久化，任何一次冷启动都必须回到这个状态。
+        let default = WindowPinOptions::default();
+        assert!(!default.enabled);
+        assert!((default.opacity - MAX_OPACITY).abs() < f64::EPSILON);
     }
 }

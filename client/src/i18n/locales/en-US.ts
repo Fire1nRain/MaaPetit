@@ -483,8 +483,10 @@ export default {
     enable: 'Always on top',
     hint: 'Floats above the game in windowed or borderless fullscreen. Exclusive fullscreen is owned by the system and cannot be covered.',
     opacity: 'Opacity',
-    clickThrough: 'Click-through while automating',
-    clickThroughHint: 'Prevents the pinned window from blocking automated clicks; only applies while a task is running. Hold Alt to interact with the window.',
+    altTitle: 'The window ignores clicks while pinned',
+    altHintBefore: 'Hold',
+    altHintAfter: 'to interact with it temporarily (drag, adjust opacity, unpin). Click-through resumes as soon as you release it.',
+    noPersistHint: 'The pin and opacity are not saved — restarting the client returns to an unpinned, opaque window.',
   },
 
   // Settings

@@ -483,8 +483,10 @@ export default {
     enable: '常駐最前',
     hint: '視窗化 / 無邊框全螢幕下會浮在遊戲之上；獨佔全螢幕由系統接管，無法覆蓋。',
     opacity: '不透明度',
-    clickThrough: '自動化時滑鼠穿透',
-    clickThroughHint: '避免置頂視窗擋住自動點擊，僅在自動化執行期間生效；按住 Alt 可臨時操作視窗。',
+    altTitle: '置頂後視窗點不動',
+    altHintBefore: '按住',
+    altHintAfter: '即可臨時操作視窗（拖動、調不透明度、取消置頂），放開後立刻恢復穿透。',
+    noPersistHint: '置頂與不透明度不會被儲存，重新啟動用戶端後恢復為未置頂、不透明。',
   },
 
   // 設定

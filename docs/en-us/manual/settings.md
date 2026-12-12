@@ -21,13 +21,16 @@ Click the gear icon in the top-right title bar to configure appearance themes, i
 
 ## Keep on Top & Pinned Opacity
 
-Click the pin button on the right side of the status bar to keep the whole MaaPetit window on top while you play or while automation runs. The popover exposes three options:
+Click the pin button on the right side of the status bar to keep the whole MaaPetit window on top while you play, place crops or flowers, or check a guide and friendship levels without alt-tabbing. The popover exposes two options:
 
 - **Always on top**: pins the main window above everything else. This works with **windowed** and **borderless fullscreen** game modes.
-- **Opacity** (40%–100%): applies only while pinned, so the game shows through. Setting it back to 100% restores a fully opaque window; turning the pin off keeps the value but renders the window opaque.
-- **Click-through while automating** (on by default): while a task is running, the pinned window ignores mouse clicks so it cannot swallow the simulated clicks aimed at the game. **Hold `Alt`** to interact with the window temporarily (drag it or unpin). The window becomes clickable again as soon as the run ends, and manual play is unaffected.
+- **Opacity** (40%–100%): applies only while pinned, so the game shows through. Setting it back to 100% restores a fully opaque window.
+
+While pinned the window **ignores all mouse clicks** — clicks land on the game underneath, so placing crops or flowers and tapping friendship prompts are never blocked by the window. To interact with the window itself, **hold `Alt`** to temporarily restore interaction (drag it, adjust opacity, unpin); click-through resumes as soon as you release the key.
 
 > [!IMPORTANT]
+> **The pin and opacity are never saved.** They are transient display state: restarting the client always returns to an unpinned, fully opaque window, so you never come back to a pinned or half-transparent window you don't remember setting.
+>
 > **Exclusive fullscreen cannot be covered.** In that mode the game owns the display output directly and no regular topmost window can appear above it — a Windows limitation. Switch the game to **Windowed** or **Borderless Fullscreen** for the pinned window to float on top.
 >
 > While pinned, the client excludes its own window from screen capture and recording (`WDA_EXCLUDEFROMCAPTURE`) so it cannot pollute recognition frames when it overlaps the game; this is reverted when you unpin. As a result, screenshots or recordings of the MaaPetit window appear blank while pinned — that is expected.

@@ -157,7 +157,7 @@ function normalizeFishingOverlaySettings(raw?: Partial<FishingOverlaySettings> |
   };
 }
 
-function normalizeWindowPinSettings(raw?: Partial<WindowPinSettings> | null): WindowPinSettings {
+export function normalizeWindowPinSettings(raw?: Partial<WindowPinSettings> | null): WindowPinSettings {
   if (!raw || typeof raw !== 'object') {
     return { ...defaultWindowPinSettings };
   }
@@ -169,7 +169,6 @@ function normalizeWindowPinSettings(raw?: Partial<WindowPinSettings> | null): Wi
   return {
     enabled: Boolean(raw.enabled),
     opacity,
-    clickThrough: raw.clickThrough === undefined ? defaultWindowPinSettings.clickThrough : Boolean(raw.clickThrough),
   };
 }
 
@@ -1697,7 +1696,6 @@ export const useAppStore = create<AppState>()(
         hdrCaptureMode: normalizeHdrCaptureMode(config.settings.hdrCaptureMode),
         hdrBrightness: clampHdrBrightness(config.settings.hdrBrightness),
         fishingOverlay: normalizeFishingOverlaySettings(config.settings.fishingOverlay),
-        windowPin: normalizeWindowPinSettings(config.settings.windowPin),
         onboardingCompleted: config.settings.onboardingCompleted ?? false,
         setupVersion: config.settings.setupVersion ?? 0,
         preflightAcks: config.settings.preflightAcks ?? [],
@@ -2868,7 +2866,6 @@ function generateConfig(): MxuConfig {
           hdrCaptureMode: state.hdrCaptureMode,
           hdrBrightness: state.hdrBrightness,
           fishingOverlay: state.fishingOverlay,
-          windowPin: state.windowPin,
           onboardingCompleted: state.onboardingCompleted,
           setupVersion: state.setupVersion,
           preflightAcks: state.preflightAcks,
