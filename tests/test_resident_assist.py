@@ -567,6 +567,141 @@ class TestResidentCollectionClaimAssist(unittest.TestCase):
         self.assertEqual(got_empty, 0)
         self.assertLessEqual(static_clock[0], 2.5)
 
+    def test_collection_value_page_advances_animated_splash_skips_record_card_with_esc_and_claims_multiple_milestones(
+        self,
+    ) -> None:
+        from maapetit.agent.claim_assist import (
+            ENCYCLOPEDIA_SETTLE_CARD_ROI,
+            ENCYCLOPEDIA_SETTLE_SKIP_ROI,
+            ENCYCLOPEDIA_SETTLE_TEXT_ROI,
+            REWARD_POPUP_PROMPT_ROI,
+        )
+
+        # Simulate p1 with continuously glowing bottom particles (>300 changed pixels every poll),
+        # which previously kept _frame_animating True forever and blocked clicking until 15s timeout.
+        splash_a = np.full((720, 1280, 3), (60, 180, 220), dtype=np.uint8)
+        splash_b = splash_a.copy()
+        splash_b[520:640, 580:700] = (180, 245, 255)
+        card_frame = np.full((720, 1280, 3), (75, 195, 230), dtype=np.uint8)
+        value_frame = np.full((720, 1280, 3), (85, 200, 235), dtype=np.uint8)
+
+        stage = ["p1"]
+        splash_tick = [0]
+        clock = [0.0]
+        clicks: list[tuple[int, int]] = []
+        keys: list[int] = []
+        logs: list[str] = []
+
+        def _capture():
+            st = stage[0]
+            if st == "p1":
+                splash_tick[0] += 1
+                return splash_a if splash_tick[0] % 2 == 1 else splash_b
+            if st == "p2":
+                return card_frame
+            return value_frame
+
+        def _sleep(sec: float) -> bool:
+            clock[0] += max(0.0, float(sec))
+            if stage[0] == "p3_sliding":
+                stage[0] = "p3_claim_2"
+            return True
+
+        class _FlowRuntime:
+            stopped = False
+
+            def log(self, msg: str, **_kw):
+                logs.append(msg)
+
+            def find_text(self, keywords, *, roi=None, frame=None, exact=False):
+                del frame
+                kws = (keywords,) if isinstance(keywords, str) else tuple(keywords)
+                st = stage[0]
+                if roi == ENCYCLOPEDIA_HEADER_ROI:
+                    if st == "p4_main":
+                        text = "万象收藏"
+                    elif st in ("p3_claim_1", "p3_sliding", "p3_claim_2", "p3_done"):
+                        text = "万象收藏值"
+                    else:
+                        return None
+                    for kw in kws:
+                        if (text == kw) if exact else (kw in text):
+                            return SimpleNamespace(text=text, box=(68, 21, 113, 27))
+                    return None
+                if roi == ENCYCLOPEDIA_SETTLE_TEXT_ROI and st == "p1":
+                    for kw in kws:
+                        if kw in "有79条新的万象记录":
+                            return SimpleNamespace(text="有79条新的万象记录", box=(430, 262, 416, 45))
+                    return None
+                if roi == ENCYCLOPEDIA_SETTLE_SKIP_ROI and st == "p2":
+                    for kw in kws:
+                        if kw in "跳过":
+                            return SimpleNamespace(text="跳过", box=(1177, 22, 75, 24))
+                    return None
+                if roi == ENCYCLOPEDIA_SETTLE_CARD_ROI and st == "p2":
+                    for kw in kws:
+                        if kw in "总计收藏值":
+                            return SimpleNamespace(text="总计收藏值", box=(637, 401, 133, 31))
+                    return None
+                if roi == REWARD_POPUP_PROMPT_ROI and st in ("reward_1", "reward_2"):
+                    for kw in kws:
+                        if kw in "点击屏幕继续":
+                            return SimpleNamespace(text="点击屏幕继续", box=(588, 647, 102, 22))
+                    return None
+                if st in ("p3_claim_1", "p3_claim_2") and "领取" in kws and exact:
+                    return SimpleNamespace(text="领取", box=(605, 524, 70, 27))
+                if st == "p3_done" and "领取" in kws and not exact:
+                    return SimpleNamespace(text="已领取", box=(277, 524, 71, 27))
+                return None
+
+        def _click(x: int, y: int, delay: float) -> bool:
+            clock[0] += max(0.0, float(delay))
+            clicks.append((x, y))
+            st = stage[0]
+            if st == "p1":
+                stage[0] = "p2"
+            elif st == "p3_claim_1" and 590 <= x <= 690 and 515 <= y <= 560:
+                stage[0] = "reward_1"
+            elif st == "reward_1":
+                stage[0] = "p3_sliding"
+            elif st == "p3_claim_2" and 590 <= x <= 690 and 515 <= y <= 560:
+                stage[0] = "reward_2"
+            elif st == "reward_2":
+                stage[0] = "p3_done"
+            return True
+
+        def _press_key(code: int, delay: float) -> bool:
+            clock[0] += max(0.0, float(delay))
+            keys.append(code)
+            if code == 27 and stage[0] == "p2":
+                stage[0] = "p3_claim_1"
+            elif code == 27 and stage[0] == "p3_done":
+                stage[0] = "p4_main"
+            return True
+
+        got = claim_encyclopedia_collection_value_page(
+            _FlowRuntime(),
+            None,
+            return_to_main=True,
+            capture_fn=_capture,
+            click_fn=_click,
+            press_key_fn=_press_key,
+            sleep_fn=_sleep,
+            now_fn=lambda: clock[0],
+            is_stopped=lambda: False,
+        )
+        self.assertEqual(got, 2)
+        self.assertEqual(stage[0], "p4_main")
+        self.assertEqual(keys, [27, 27])
+        # p1 advance click + 2 centered claims + 2 reward dismissals
+        self.assertEqual(clicks[0], (640, 660))
+        self.assertEqual(clicks[1], (640, 537))
+        self.assertEqual(clicks[2], (640, 675))
+        self.assertEqual(clicks[3], (640, 537))
+        self.assertEqual(clicks[4], (640, 675))
+        self.assertLess(clock[0], 8.0)
+        self.assertTrue(any("Esc" in msg for msg in logs))
+
     def test_collection_value_page_skips_record_card_via_click_fallback_and_ultrawide_return(self) -> None:
         """Without key input, the record card falls back to the top-right skip point.
 
