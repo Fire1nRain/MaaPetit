@@ -70,6 +70,7 @@ export function WindowPinControl() {
   }, [open, updatePosition]);
 
   const pinned = windowPin.enabled;
+  const clickThroughActive = pinned && windowPin.clickThrough;
 
   return (
     <>
@@ -119,11 +120,29 @@ export function WindowPinControl() {
 
             <p className="leading-relaxed text-text-muted">{t('windowPin.hint')}</p>
 
-            {/* 置顶后整窗穿透，这里是唯一的解除入口，必须一眼能看到 */}
+            <div className={clsx('space-y-1', !pinned && 'opacity-50')}>
+              <div className="flex items-center justify-between gap-2">
+                <span>{t('windowPin.clickThrough')}</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={windowPin.clickThrough}
+                  disabled={!pinned}
+                  onClick={() => setWindowPin({ clickThrough: !windowPin.clickThrough })}
+                  className="inline-flex items-center disabled:cursor-not-allowed"
+                  title={t('windowPin.clickThrough')}
+                >
+                  <SwitchTrack checked={windowPin.clickThrough} compact />
+                </button>
+              </div>
+              <p className="leading-relaxed text-text-muted">{t('windowPin.clickThroughHint')}</p>
+            </div>
+
+            {/* 穿透期间整窗收不到鼠标事件，Alt 是唯一的解除入口，必须一眼能看到 */}
             <div
               className={clsx(
                 'rounded-md border px-2.5 py-2 space-y-1',
-                pinned
+                clickThroughActive
                   ? 'border-warning/60 bg-warning/15 text-warning'
                   : 'border-warning/35 bg-warning/10 text-warning',
               )}

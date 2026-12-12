@@ -13,10 +13,15 @@
 //!    这是 Windows 上唯一无需重建窗口的运行时方案。仅在透明度 < 100% 时才挂 `WS_EX_LAYERED`，
 //!    默认（100%）完全不动窗口样式，避免给 WebView2 引入不必要的合成路径风险。
 //!
-//! 鼠标穿透是「置顶态的固定行为」，不是可选开关：置顶后整窗不接收任何鼠标点击，
-//! 点击直接落到下面的游戏里（摆作物、摆鲜花、点好感度都不会被窗口吃掉）；
-//! 按住 `Alt` 临时恢复交互，松开立即回到穿透。这是玩家解除置顶的唯一入口，
-//! 前端弹层必须把这一点写清楚。
+//! 置顶期间默认整窗点击穿透：点击直接落到下面的游戏里（摆作物、摆鲜花、点好感度都不会被
+//! 窗口吃掉），按住 `Alt` 临时恢复交互，松开立即回到穿透。穿透是唯一会被持久化的开关，
+//! 置顶与透明度都只是运行期状态。
+//!
+//! 两个 Win32 坑必须注意（都踩过）：
+//! 1. 改动 `GWL_EXSTYLE` 会让分层窗口丢掉 `SetLayeredWindowAttributes` 设过的整窗 alpha，
+//!    所以每次切穿透之后都要重设一次透明度，否则一按 Alt 就变回完全不透明；
+//! 2. 同步状态时也要读 `Alt` 当前状态，否则用户正按着 Alt 拖滑块，每次 sync 都会把窗口
+//!    重新锁成穿透，而跟踪线程以为「已经穿透了」，表现为 Alt 突然失效。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -45,10 +50,17 @@ pub struct WindowPinOptions {
     /// 置顶态整窗不透明度（0.40 - 1.0），1.0 表示完全不透明
     #[serde(default = "default_opacity")]
     pub opacity: f64,
+    /// 置顶时是否整窗点击穿透（前端持久化的用户偏好；按住 Alt 临时恢复交互）
+    #[serde(default = "default_click_through")]
+    pub click_through: bool,
 }
 
 fn default_opacity() -> f64 {
     MAX_OPACITY
+}
+
+fn default_click_through() -> bool {
+    true
 }
 
 impl Default for WindowPinOptions {
@@ -56,6 +68,7 @@ impl Default for WindowPinOptions {
         Self {
             enabled: false,
             opacity: MAX_OPACITY,
+            click_through: true,
         }
     }
 }
@@ -69,6 +82,7 @@ impl WindowPinOptions {
             } else {
                 MAX_OPACITY
             },
+            click_through: self.click_through,
         }
     }
 }
@@ -201,15 +215,19 @@ fn apply_window_state(window: &WebviewWindow, options: WindowPinOptions) {
     }
 
     win32_pin::set_capture_excluded(window, options.enabled);
-    win32_pin::set_window_alpha(
-        window,
-        if options.enabled { options.opacity } else { MAX_OPACITY },
-    );
 
-    // 置顶态一律穿透，点击直接落到下面的游戏；取消置顶必须显式解除，
-    // 否则窗口会停留在「点不动」的状态。先设一次再交给跟踪线程维护，
-    // 避免从「可点击」切到「穿透」之间出现一段能误点到窗口的空档。
-    let _ = window.set_ignore_cursor_events(options.enabled && CLICK_THROUGH_SUPPORTED);
+    let alpha = if options.enabled { options.opacity } else { MAX_OPACITY };
+    // 同步时也要看 Alt：否则用户正按着 Alt 拖透明度滑块，每次 sync 都会把窗口重新锁成穿透，
+    // 而跟踪线程的 `last_ignore` 仍是 false，会以为「已经穿透了」而不再处理，导致 Alt 失效。
+    let ignore = options.enabled
+        && options.click_through
+        && CLICK_THROUGH_SUPPORTED
+        && !win32_pin::is_alt_pressed();
+
+    // 顺序不能反：改动 GWL_EXSTYLE 会让分层窗口丢掉 SetLayeredWindowAttributes 设过的 alpha，
+    // 所以必须先切穿透、再重设 alpha，否则一按 Alt 透明度就跳回完全不透明。
+    let _ = window.set_ignore_cursor_events(ignore);
+    win32_pin::set_window_alpha(window, alpha);
 }
 
 fn stop_tracker_locked(st: &mut PinState) {
@@ -221,7 +239,7 @@ fn stop_tracker_locked(st: &mut PinState) {
 fn ensure_tracker_running(app: &AppHandle) {
     let stop_flag = {
         let mut st = state_lock().lock().unwrap();
-        if !st.options.enabled || !CLICK_THROUGH_SUPPORTED {
+        if !st.options.enabled || !st.options.click_through || !CLICK_THROUGH_SUPPORTED {
             stop_tracker_locked(&mut st);
             return;
         }
@@ -245,21 +263,23 @@ fn ensure_tracker_running(app: &AppHandle) {
                     break;
                 };
 
-                let enabled = {
+                let (enabled, click_through, opacity) = {
                     let st = state_lock().lock().unwrap();
-                    st.options.enabled
+                    (st.options.enabled, st.options.click_through, st.options.opacity)
                 };
-                if !enabled {
+                if !enabled || !click_through {
                     break;
                 }
 
-                // 按住 Alt 时临时恢复交互，让用户能把窗口拖开或取消置顶；
+                // 按住 Alt 时临时恢复交互，让用户能把窗口拖开、调透明度或取消置顶；
                 // 松手后立刻回到穿透状态，保证点击始终落在下面的游戏上。
                 let want_interactive = win32_pin::is_alt_pressed();
                 let ignore = !want_interactive;
                 if last_ignore != Some(ignore) {
                     if window.set_ignore_cursor_events(ignore).is_ok() {
                         last_ignore = Some(ignore);
+                        // 切换穿透会改写 GWL_EXSTYLE，分层窗口的 alpha 会被清掉，必须重设。
+                        win32_pin::set_window_alpha(&window, opacity);
                     }
                 }
 
@@ -316,6 +336,7 @@ mod tests {
         let low = WindowPinOptions {
             enabled: true,
             opacity: 0.05,
+            click_through: true,
         }
         .normalized();
         assert!((low.opacity - MIN_OPACITY).abs() < f64::EPSILON);
@@ -323,6 +344,7 @@ mod tests {
         let high = WindowPinOptions {
             enabled: true,
             opacity: 4.0,
+            click_through: true,
         }
         .normalized();
         assert!((high.opacity - MAX_OPACITY).abs() < f64::EPSILON);
@@ -334,6 +356,7 @@ mod tests {
         let nan = WindowPinOptions {
             enabled: true,
             opacity: f64::NAN,
+            click_through: true,
         }
         .normalized();
         assert!((nan.opacity - MAX_OPACITY).abs() < f64::EPSILON);
@@ -345,5 +368,7 @@ mod tests {
         let default = WindowPinOptions::default();
         assert!(!default.enabled);
         assert!((default.opacity - MAX_OPACITY).abs() < f64::EPSILON);
+        // 穿透是持久化的用户偏好，默认开启（置顶后才真正生效）。
+        assert!(default.click_through);
     }
 }

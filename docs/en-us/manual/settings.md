@@ -21,15 +21,16 @@ Click the gear icon in the top-right title bar to configure appearance themes, i
 
 ## Keep on Top & Pinned Opacity
 
-Click the pin button on the right side of the status bar to keep the whole MaaPetit window on top while you play, place crops or flowers, or check a guide and friendship levels without alt-tabbing. The popover exposes two options:
+Click the pin button on the right side of the status bar to keep the whole MaaPetit window on top while you play, place crops or flowers, or check a guide and friendship levels without alt-tabbing. The popover exposes three options:
 
 - **Always on top**: pins the main window above everything else. This works with **windowed** and **borderless fullscreen** game modes.
-- **Opacity** (40%–100%): applies only while pinned, so the game shows through. Setting it back to 100% restores a fully opaque window.
+- **Click through while pinned** (on by default): while pinned the window ignores all mouse clicks, so they land on the game underneath — placing crops or flowers and tapping friendship prompts are never blocked. The toggle only applies while pinned and **is remembered** across restarts.
+- **Opacity** (40%–100%): applies only while pinned. Enabling click-through automatically brings translucency along — **80%** if you never moved the slider, otherwise the value you last set.
 
-While pinned the window **ignores all mouse clicks** — clicks land on the game underneath, so placing crops or flowers and tapping friendship prompts are never blocked by the window. To interact with the window itself, **hold `Alt`** to temporarily restore interaction (drag it, adjust opacity, unpin); click-through resumes as soon as you release the key.
+To interact with the window itself while click-through is on, **hold `Alt`** to temporarily restore interaction (drag it, adjust opacity, unpin); click-through resumes as soon as you release the key.
 
 > [!IMPORTANT]
-> **The pin and opacity are never saved.** They are transient display state: restarting the client always returns to an unpinned, fully opaque window, so you never come back to a pinned or half-transparent window you don't remember setting.
+> **The pin and opacity are never saved — only the click-through toggle is remembered.** Pin and translucency are transient display state: restarting the client always returns to an unpinned, fully opaque window, so you never come back to a pinned or half-transparent window you don't remember setting.
 >
 > **Exclusive fullscreen cannot be covered.** In that mode the game owns the display output directly and no regular topmost window can appear above it — a Windows limitation. Switch the game to **Windowed** or **Borderless Fullscreen** for the pinned window to float on top.
 >

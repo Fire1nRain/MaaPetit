@@ -169,6 +169,11 @@ export function normalizeWindowPinSettings(raw?: Partial<WindowPinSettings> | nu
   return {
     enabled: Boolean(raw.enabled),
     opacity,
+    clickThrough:
+      raw.clickThrough === undefined
+        ? defaultWindowPinSettings.clickThrough
+        : Boolean(raw.clickThrough),
+    opacityCustomized: Boolean(raw.opacityCustomized),
   };
 }
 
@@ -1696,6 +1701,11 @@ export const useAppStore = create<AppState>()(
         hdrCaptureMode: normalizeHdrCaptureMode(config.settings.hdrCaptureMode),
         hdrBrightness: clampHdrBrightness(config.settings.hdrBrightness),
         fishingOverlay: normalizeFishingOverlaySettings(config.settings.fishingOverlay),
+        windowPin: normalizeWindowPinSettings({
+          // 只有穿透开关会持久化，置顶与透明度每次都从默认值重新开始。
+          clickThrough:
+            config.settings.windowPinClickThrough ?? defaultWindowPinSettings.clickThrough,
+        }),
         onboardingCompleted: config.settings.onboardingCompleted ?? false,
         setupVersion: config.settings.setupVersion ?? 0,
         preflightAcks: config.settings.preflightAcks ?? [],
@@ -2372,12 +2382,15 @@ export const useAppStore = create<AppState>()(
     // 主窗口置顶（Pin）设置
     windowPin: { ...defaultWindowPinSettings },
     setWindowPin: (patch) =>
-      set((state) => ({
-        windowPin: normalizeWindowPinSettings({
-          ...state.windowPin,
-          ...patch,
-        }),
-      })),
+      set((state) => {
+        const next = normalizeWindowPinSettings({ ...state.windowPin, ...patch });
+        // 只有用户真正拖动滑块才算「手动设置过透明度」；自动套用默认 80% 时
+        // 调用方会显式带上 opacityCustomized，避免把自己也标成手动设置。
+        if (patch.opacity !== undefined && patch.opacityCustomized === undefined) {
+          next.opacityCustomized = true;
+        }
+        return { windowPin: next };
+      }),
 
     // 新用户引导
     onboardingCompleted: false,
@@ -2866,6 +2879,7 @@ function generateConfig(): MxuConfig {
           hdrCaptureMode: state.hdrCaptureMode,
           hdrBrightness: state.hdrBrightness,
           fishingOverlay: state.fishingOverlay,
+          windowPinClickThrough: state.windowPin.clickThrough,
           onboardingCompleted: state.onboardingCompleted,
           setupVersion: state.setupVersion,
           preflightAcks: state.preflightAcks,

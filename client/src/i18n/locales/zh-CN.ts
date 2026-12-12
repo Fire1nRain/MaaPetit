@@ -482,11 +482,13 @@ export default {
     pinned: '已置顶',
     enable: '常驻最前',
     hint: '窗口化 / 无边框全屏下会浮在游戏之上；独占全屏由系统接管，无法覆盖。',
+    clickThrough: '置顶窗口点击穿透',
+    clickThroughHint: '开启后点击直接落到下面的游戏（摆作物、点好感度都不会被窗口吃掉），穿透只在置顶时生效。',
     opacity: '不透明度',
-    altTitle: '置顶后窗口点不动',
+    altTitle: '置顶后窗口默认点击穿透',
     altHintBefore: '按住',
     altHintAfter: '即可临时操作窗口（拖动、调透明度、取消置顶），松开后立刻恢复穿透。',
-    noPersistHint: '置顶与透明度不会被保存，重启客户端后恢复为未置顶、不透明。',
+    noPersistHint: '置顶与透明度不会被保存，重启后恢复；「点击穿透」开关会被记住。',
   },
 
   // 设置

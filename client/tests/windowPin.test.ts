@@ -1,13 +1,23 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 
-import { normalizeWindowPinSettings } from '@/stores/appStore';
-import { defaultWindowPinSettings } from '@/types/config';
+import { normalizeWindowPinSettings, useAppStore } from '@/stores/appStore';
+import { DEFAULT_PIN_CLICK_THROUGH_OPACITY, defaultWindowPinSettings } from '@/types/config';
 
 describe('window pin settings', () => {
-  it('starts unpinned and fully opaque', () => {
-    // 置顶与透明度都不持久化，冷启动必须回到这个状态。
+  beforeEach(() => {
+    useAppStore.setState({ windowPin: { ...defaultWindowPinSettings } });
+  });
+
+  it('starts unpinned, opaque, click-through on', () => {
+    // 置顶与透明度不持久化，冷启动必须回到这个状态；穿透是持久化偏好，默认开启。
     expect(defaultWindowPinSettings.enabled).toBe(false);
     expect(defaultWindowPinSettings.opacity).toBe(100);
+    expect(defaultWindowPinSettings.clickThrough).toBe(true);
+    expect(defaultWindowPinSettings.opacityCustomized).toBe(false);
+  });
+
+  it('uses 80% as the automatic opacity once click-through kicks in', () => {
+    expect(DEFAULT_PIN_CLICK_THROUGH_OPACITY).toBe(80);
   });
 
   it('clamps opacity into 40-100', () => {
@@ -24,18 +34,27 @@ describe('window pin settings', () => {
     expect(normalizeWindowPinSettings({ opacity: 83.6 }).opacity).toBe(84);
   });
 
-  it('drops unknown legacy fields instead of leaking them', () => {
-    const normalized = normalizeWindowPinSettings({
-      enabled: true,
-      opacity: 70,
-      clickThrough: true,
-    } as Parameters<typeof normalizeWindowPinSettings>[0]);
-
-    expect(normalized).toEqual({ enabled: true, opacity: 70 });
+  it('keeps the persisted click-through preference', () => {
+    expect(normalizeWindowPinSettings({ clickThrough: false }).clickThrough).toBe(false);
+    expect(normalizeWindowPinSettings({ clickThrough: true }).clickThrough).toBe(true);
+    // 缺省时回到默认开启，而不是被 Boolean(undefined) 判成关闭
+    expect(normalizeWindowPinSettings({}).clickThrough).toBe(true);
   });
 
   it('returns defaults for missing or invalid input', () => {
     expect(normalizeWindowPinSettings(undefined)).toEqual(defaultWindowPinSettings);
     expect(normalizeWindowPinSettings(null)).toEqual(defaultWindowPinSettings);
+  });
+
+  it('marks opacity as user-customized only when the slider moves it', () => {
+    const { setWindowPin } = useAppStore.getState();
+
+    setWindowPin({ opacity: 65 });
+    expect(useAppStore.getState().windowPin.opacityCustomized).toBe(true);
+
+    // 自动套用默认值时会显式带 opacityCustomized，不能把自己标成“手动设置过”
+    useAppStore.setState({ windowPin: { ...defaultWindowPinSettings } });
+    setWindowPin({ opacity: 80, opacityCustomized: false });
+    expect(useAppStore.getState().windowPin.opacityCustomized).toBe(false);
   });
 });
