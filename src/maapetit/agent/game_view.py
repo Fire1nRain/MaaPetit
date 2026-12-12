@@ -9,12 +9,34 @@ taller-than-16:9 and wider-than-16:9 screens:
 
 * 16:10 fullscreen (Unity MatchWidth, bottom anchored) keeps the UI full width and
   shortens it, so the residual distortion is vertical -> `vertical_scale < 1`.
-* 21:9 / 32:9 ultrawide keeps the UI height and pins HUD elements to the screen
-  edges, so the residual distortion is horizontal -> `horizontal_scale < 1`.
+* 21:9 ultrawide keeps the UI height and pins HUD elements to the screen edges, so the
+  residual distortion is horizontal -> `horizontal_scale < 1`.
 
 At most one of the two is below 1 for any real frame, so call sites that only care
 about the vertical axis (ROI anchoring, dialogue bubbles) keep using
 `vertical_scale` unchanged.
+
+Anchor model on ultrawide
+-------------------------
+`normalize()` squeezes the *whole* content width into 1280 px, so a 21:9 frame arrives
+horizontally compressed by `horizontal_scale` (0.744 for 21:9). Two different layouts
+live inside that squeezed frame:
+
+* **Panels** (phone, mail, cooking dialogs, menus, interaction prompts) are laid out
+  inside a centred 16:9 band. In the squeezed frame they land at `panel_x(x)`, which
+  pulls them *towards the centre* (ref 830 -> 781, ref 326 -> 406).
+* **HUD** (top-right buttons, close buttons, the sprint icon) keeps its distance to the
+  nearest screen edge, so it lands at `hud_x(x)`, which pushes it *towards the edge*
+  (ref 1202 -> 1222, ref 1222 -> 1237).
+* **World** content (3D scene, fishing water, beacons) fills the whole screen and is a
+  plain anisotropic squeeze, so reference coordinates are unchanged.
+
+`to_capture` / `to_reference` stay exact inverses of `normalize`, which keeps
+"detect a box, then click its centre" correct for every anchor. Hard-coded reference
+points, which have no detection to anchor them, must say which layout they belong to:
+use `to_capture_panel` / `to_capture_hud`. For search ROIs use `anchor_roi`, which
+returns the union of all three interpretations so a mis-guessed anchor can only widen
+the search area, never lose the target.
 """
 from __future__ import annotations
 
@@ -41,8 +63,11 @@ RATIO_TOLERANCE = 0.04
 FULLSCREEN_RATIO_DEV = (16 / 10) / REFERENCE_ASPECT
 # A frame is treated as ultrawide once it is clearly wider than 16:9.
 ULTRAWIDE_MIN_ASPECT = 1.95
-# 32:9 is 3.556; leave headroom for captures that include a little window chrome.
-ULTRAWIDE_MAX_ASPECT = 3.9
+# 21:9 is 2.370..2.400 depending on the exact panel (2560x1080, 3440x1440, 3840x1600).
+# Leave headroom for captures that include a little window chrome, but stay well below
+# 32:9 (3.556) so a super-ultrawide window reports an actionable message instead of
+# silently producing wrong coordinates.
+ULTRAWIDE_MAX_ASPECT = 2.62
 # A side bar must be at least this wide (in reference pixels) to count as a real bar
 # rather than a dark scene edge.
 _MIN_SIDE_BAR = 8
@@ -110,6 +135,87 @@ class GameViewport:
     def is_ultrawide(self) -> bool:
         return self.horizontal_scale < 1.0
 
+    @property
+    def detected_profile(self) -> DisplayProfile:
+        """The display profile this capture actually belongs to.
+
+        `parse_game_frame` derives the geometry from the frame itself, so this is the
+        authoritative answer even when the configured option disagrees.
+        """
+        if self.is_ultrawide:
+            return DisplayProfile.ULTRAWIDE
+        if self.aspect_dev < 1.0 - RATIO_TOLERANCE / 2:
+            return DisplayProfile.FULLSCREEN
+        return DisplayProfile.WINDOWED
+
+    @property
+    def ui_scale(self) -> float:
+        """Pixel scale the game renders its UI at on this capture.
+
+        Ultrawide support in this game keeps the UI height and pins HUD elements to the
+        screen edges, so UI pixels scale with height only.
+        """
+        return self.height / REFERENCE_SIZE[1]
+
+    @property
+    def band_left(self) -> int:
+        """Left edge, in capture space, of the centred 16:9 UI band.
+
+        Panels, dialogs and menus are laid out inside this band; HUD elements are pinned
+        to the screen edges outside it.
+        """
+        width, _ = self.content_size
+        band = round(REFERENCE_SIZE[0] * self.ui_scale)
+        return self.left + (width - band) // 2
+
+    def panel_x(self, x: int) -> int:
+        """Where a centred-panel reference x lands inside the normalized frame."""
+        return panel_x(x, self.horizontal_scale)
+
+    def hud_x(self, x: int) -> int:
+        """Where an edge-anchored HUD reference x lands inside the normalized frame."""
+        return hud_x(x, self.horizontal_scale)
+
+    def panel_roi(self, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+        """Map a 1280x720 centred-panel ROI onto the normalized frame."""
+        return panel_roi(roi, self.horizontal_scale)
+
+    def hud_roi(self, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+        """Map a 1280x720 edge-anchored HUD ROI onto the normalized frame."""
+        return hud_roi(roi, self.horizontal_scale)
+
+    def anchor_roi(self, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+        """Widen a 1280x720 ROI to cover the panel, HUD and world interpretations."""
+        return anchor_roi(roi, self.horizontal_scale)
+
+    def to_capture_panel(self, x: int, y: int) -> tuple[int, int]:
+        """Map a centred-panel 1280x720 point to a raw capture coordinate."""
+        if not self.is_ultrawide:
+            return self.to_capture(x, y)
+        width, height = self.content_size
+        cx = self.band_left + round(max(0, min(REFERENCE_SIZE[0] - 1, int(x))) * self.ui_scale)
+        cy = self.top + round(max(0, min(REFERENCE_SIZE[1] - 1, int(y))) * self.ui_scale)
+        return (max(self.left, min(self.left + width - 1, cx)),
+                max(self.top, min(self.top + height - 1, cy)))
+
+    def to_capture_hud(self, x: int, y: int) -> tuple[int, int]:
+        """Map an edge-anchored 1280x720 HUD point to a raw capture coordinate.
+
+        HUD elements keep their distance to the nearest screen edge, scaled by
+        `ui_scale`, instead of stretching with the full frame width.
+        """
+        if not self.is_ultrawide:
+            return self.to_capture(x, y)
+        width, height = self.content_size
+        x = max(0, min(REFERENCE_SIZE[0] - 1, int(x)))
+        y = max(0, min(REFERENCE_SIZE[1] - 1, int(y)))
+        if x < REFERENCE_SIZE[0] / 2:
+            cx = x * self.ui_scale
+        else:
+            cx = width - (REFERENCE_SIZE[0] - x) * self.ui_scale
+        cy = y * self.ui_scale
+        return (self.left + max(0, min(width - 1, round(cx))),
+                self.top + max(0, min(height - 1, round(cy))))
     def normalize(self, frame: Frame) -> Frame:
         if self == REFERENCE_VIEWPORT:
             return frame
@@ -120,6 +226,11 @@ class GameViewport:
         return cv2.resize(content, REFERENCE_SIZE, interpolation=cv2.INTER_AREA if shrink else cv2.INTER_LINEAR)
 
     def to_capture(self, x: int, y: int) -> tuple[int, int]:
+        """Map a 1280x720 point in the normalized frame to a raw capture coordinate.
+
+        This is the exact inverse of `normalize`, so boxes returned by recognition map
+        back to the pixel they were found at regardless of how the UI is anchored.
+        """
         ref_width, ref_height = REFERENCE_SIZE
         width, height = self.content_size
         x = min(ref_width - 1, max(0, int(x)))
@@ -137,6 +248,77 @@ class GameViewport:
 
 
 REFERENCE_VIEWPORT = GameViewport(REFERENCE_SIZE, 0, REFERENCE_SIZE[1])
+
+
+def _clamp_scale(horizontal_scale: float) -> float:
+    return min(1.0, max(0.4, float(horizontal_scale)))
+
+
+def panel_x(x: int, horizontal_scale: float = 1.0) -> int:
+    """Map a centred-panel reference x into a horizontally squeezed frame.
+
+    Panels are laid out inside the centred 16:9 band, so ultrawide pulls them *towards*
+    the centre (ref 830 -> 781, ref 326 -> 406) instead of stretching them outwards.
+    """
+    scale = _clamp_scale(horizontal_scale)
+    if scale >= 0.999:
+        return int(x)
+    centre = REFERENCE_SIZE[0] / 2
+    return round(centre + (x - centre) * scale)
+
+
+def hud_x(x: int, horizontal_scale: float = 1.0) -> int:
+    """Map an edge-anchored HUD reference x into a horizontally squeezed frame.
+
+    HUD elements keep their distance to the nearest screen edge, so ultrawide pushes
+    them *outwards* (ref 1202 -> 1222, ref 1222 -> 1237).
+    """
+    scale = _clamp_scale(horizontal_scale)
+    if scale >= 0.999:
+        return int(x)
+    if x < REFERENCE_SIZE[0] / 2:
+        return round(x * scale)
+    return round(REFERENCE_SIZE[0] - (REFERENCE_SIZE[0] - x) * scale)
+
+
+def panel_roi(
+    roi: tuple[int, int, int, int], horizontal_scale: float = 1.0,
+) -> tuple[int, int, int, int]:
+    """Map a 1280x720 centred-panel ROI into a horizontally squeezed frame."""
+    x, y, w, h = roi
+    left = panel_x(x, horizontal_scale)
+    right = panel_x(x + w, horizontal_scale)
+    return (left, y, max(1, right - left), h)
+
+
+def hud_roi(
+    roi: tuple[int, int, int, int], horizontal_scale: float = 1.0,
+) -> tuple[int, int, int, int]:
+    """Map a 1280x720 edge-anchored HUD ROI into a horizontally squeezed frame."""
+    x, y, w, h = roi
+    left = hud_x(x, horizontal_scale)
+    right = hud_x(x + w, horizontal_scale)
+    return (left, y, max(1, right - left), h)
+
+
+def anchor_roi(
+    roi: tuple[int, int, int, int], horizontal_scale: float = 1.0,
+) -> tuple[int, int, int, int]:
+    """Widen a 1280x720 ROI to cover the panel, HUD and world interpretations.
+
+    Call sites cannot always tell which layout an ROI belongs to, and guessing wrong
+    would silently drop the target. The union is a superset of every interpretation, so
+    a wrong guess only costs a little extra search area.
+    """
+    if _clamp_scale(horizontal_scale) >= 0.999:
+        return roi
+    x, _y, _w, _h = roi
+    candidates = (roi, panel_roi(roi, horizontal_scale), hud_roi(roi, horizontal_scale))
+    left = min(0 if x <= 0 else c[0] for c in candidates)
+    right = max(c[0] + c[2] for c in candidates)
+    left = max(0, min(REFERENCE_SIZE[0] - 1, left))
+    right = max(left + 1, min(REFERENCE_SIZE[0], right))
+    return (left, roi[1], right - left, roi[3])
 
 
 def scale_bottom_anchored_roi(
@@ -214,9 +396,28 @@ def _strip_pillarbox(frame: Frame) -> tuple[int, Frame]:
     return left, frame[:, left:right]
 
 
+def _unsupported_hint(width: int, height: int) -> str:
+    aspect = width / height
+    if aspect > ULTRAWIDE_MAX_ASPECT:
+        return (
+            f"当前游戏截图为 {width}×{height}（{aspect:.2f}:1），超出了 21:9 超宽屏的范围。"
+            "暂不支持 32:9 及更宽的画面，请改用 21:9（例如 2560×1080 或 3440×1440）"
+            "或 16:9 窗口模式。"
+        )
+    if ULTRAWIDE_MIN_ASPECT <= aspect:
+        return "请将游戏设为 21:9 超宽屏（例如 2560×1080 或 3440×1440），或改回 16:9 窗口模式。"
+    return "请将游戏设为 16:9 窗口模式（推荐 1920×1080 或 1280×720），或 16:10 全屏。"
+
+
 def parse_game_frame(
     frame: Frame | None, profile: DisplayProfile = DisplayProfile.WINDOWED,
 ) -> tuple[GameViewport, Frame]:
+    """Resolve the capture geometry from the frame itself.
+
+    The configured `profile` is treated as a hint only: the frame's own aspect ratio
+    decides which layout is in play, so a stale or wrong option no longer stops a task.
+    `profile` still shapes the error message when no known layout matches.
+    """
     if frame is None or frame.size == 0:
         raise NavigationError("未获取到游戏画面。")
     if frame.ndim != 3 or frame.shape[2] < 3:
@@ -233,10 +434,14 @@ def parse_game_frame(
     aspect = width / height
     ratio_dev = aspect / REFERENCE_ASPECT
 
+    # Native 16:9 (windowed or a borderless 16:9 render).
     if abs(ratio_dev - 1.0) <= RATIO_TOLERANCE:
         return (GameViewport(size, 0, height, left, width), frame)
 
-    if profile == DisplayProfile.FULLSCREEN and abs(ratio_dev - FULLSCREEN_RATIO_DEV) <= RATIO_TOLERANCE:
+    # 16:10 content: either a native 16:10 fullscreen render, or a 16:9 render
+    # letterboxed inside a 16:10 window. MatchWidth keeps the UI full width and shortens
+    # it, which is what `vertical_scale` describes.
+    if abs(ratio_dev - FULLSCREEN_RATIO_DEV) <= RATIO_TOLERANCE:
         inner_height = round(width * 9 / 16)
         top = (height - inner_height) // 2
         bottom = top + inner_height
@@ -244,26 +449,63 @@ def parse_game_frame(
             return (GameViewport(size, top, inner_height, left, width), frame)
         return (GameViewport(size, 0, height, left, width), frame)
 
-    if profile == DisplayProfile.ULTRAWIDE and ULTRAWIDE_MIN_ASPECT <= aspect <= ULTRAWIDE_MAX_ASPECT:
+    # 21:9 ultrawide: UI is height-scaled, HUD pinned to the left/right edges.
+    if ULTRAWIDE_MIN_ASPECT <= aspect <= ULTRAWIDE_MAX_ASPECT:
         return (GameViewport(size, 0, height, left, width), frame)
 
-    if ULTRAWIDE_MIN_ASPECT <= aspect <= ULTRAWIDE_MAX_ASPECT:
-        hint = (
-            "请在 MaaPetit 的设置 → 任务设置 → 运行行为 → 游戏画面配置中选择「21:9 / 32:9 超宽屏」，"
-            "或把游戏画面改回 16:9。"
-        )
-    elif abs(ratio_dev - FULLSCREEN_RATIO_DEV) <= RATIO_TOLERANCE:
-        hint = "请在 MaaPetit 的设置 → 任务设置 → 运行行为 → 游戏画面配置中选择「16:10 全屏」。"
-    elif profile == DisplayProfile.ULTRAWIDE:
-        hint = "请将游戏设为 21:9 或 32:9 超宽屏画面（例如 2560×1080 或 3440×1440）。"
-    elif profile == DisplayProfile.FULLSCREEN:
-        hint = "请将游戏分辨率设为 16:10（例如 2560×1600）并选择全屏。"
-    else:
-        hint = "请将游戏设为 16:9 窗口模式（推荐 1920×1080 或 1280×720）。"
-    raise GameFrameSizeError(f"当前游戏截图为 {width}×{height}，与所选画面配置不符。{hint}")
+    raise GameFrameSizeError(
+        f"当前游戏截图为 {width}×{height}，与所选画面配置不符。{_unsupported_hint(width, height)}"
+    )
 
 
 def require_game_frame(
     frame: Frame | None, profile: DisplayProfile = DisplayProfile.WINDOWED,
 ) -> GameViewport:
     return parse_game_frame(frame, profile)[0]
+
+
+def _runtime_viewport(runtime: Any) -> GameViewport:
+    """Best-effort geometry for a runtime-like object, defaulting to the 16:9 reference."""
+    viewport = getattr(runtime, "frame_viewport", None)
+    return viewport if isinstance(viewport, GameViewport) else REFERENCE_VIEWPORT
+
+
+def search_roi(runtime: Any, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    """Resolve a 1280x720 search ROI against the runtime's current capture geometry."""
+    helper = getattr(runtime, "anchor_roi", None)
+    if callable(helper):
+        return tuple(helper(roi))  # type: ignore[return-value]
+    return _runtime_viewport(runtime).anchor_roi(roi)
+
+
+def panel_point(runtime: Any, x: int, y: int) -> tuple[int, int]:
+    """Map a centred-panel reference point onto the runtime's normalized frame."""
+    return (_runtime_viewport(runtime).panel_x(x), y)
+
+
+def hud_point(runtime: Any, x: int, y: int) -> tuple[int, int]:
+    """Map an edge-anchored HUD reference point onto the runtime's normalized frame."""
+    return (_runtime_viewport(runtime).hud_x(x), y)
+
+
+def horizontal_scale_of(runtime: Any) -> float:
+    """Horizontal squeeze of the runtime's current capture (1.0 when untouched)."""
+    return _runtime_viewport(runtime).horizontal_scale
+
+
+def click_panel(runtime: Any, x: int, y: int, *, post_delay: float = 0.45) -> bool:
+    """Click a hard-coded reference point that lives in the centred 16:9 panel band.
+
+    Detected boxes never need this: they are already in the normalized frame and
+    `Runtime.click` maps them back exactly. Hard-coded points are the ones that must
+    declare their layout, otherwise ultrawide shifts them by hundreds of pixels (the
+    phone's mail icon at x=368 lands at 1176, not at the stretched 989).
+    """
+    px, py = panel_point(runtime, x, y)
+    return bool(runtime.click(px, py, post_delay=post_delay))
+
+
+def click_hud(runtime: Any, x: int, y: int, *, post_delay: float = 0.45) -> bool:
+    """Click a hard-coded reference point anchored to the nearest screen edge."""
+    px, py = hud_point(runtime, x, y)
+    return bool(runtime.click(px, py, post_delay=post_delay))

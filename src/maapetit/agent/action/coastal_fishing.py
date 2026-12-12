@@ -254,7 +254,7 @@ def _ahead_horizon_ocean_ratio(ocean_mask: Frame) -> float:
     return float(np.mean(ocean_mask[:y1, x0:x1] > 0))
 
 
-def _safe_is_sprinting(frame: Frame) -> bool:
+def _safe_is_sprinting(frame: Frame, *, horizontal_scale: float = 1.0) -> bool:
     """复用 `beacon_nav._is_sprinting`，补齐空帧/小图尺寸边界保护。"""
     if frame.ndim != 3 or frame.size == 0:
         return False
@@ -263,7 +263,7 @@ def _safe_is_sprinting(frame: Frame) -> bool:
     rx, ry, rw, rh = SPRINT_GLOW_ROI
     if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
         return False
-    return bool(_is_sprinting(frame))
+    return bool(_is_sprinting(frame, horizontal_scale=horizontal_scale))
 
 
 _VALID_PATROL_PROFILES = ("contour_2d", "contour_2d_walk", "current", "no_sprint", "v0118", "v0117")
@@ -5036,7 +5036,10 @@ class CoastalFishingAction(CustomAction):
                                 fish_confirm_streak=fish_confirm_streak,
                                 turn_in_place=False,
                                 stall_ticks=stall_ticks,
-                                currently_sprinting=_safe_is_sprinting(frame),
+                                currently_sprinting=_safe_is_sprinting(
+                                    frame,
+                                    horizontal_scale=getattr(self, "capture_horizontal_scale", 1.0),
+                                ),
                                 straight_patrol_ticks=straight_patrol_ticks,
                             )
                         )
@@ -5063,7 +5066,10 @@ class CoastalFishingAction(CustomAction):
                         pier_seen_ticks=pier_seen_ticks,
                         turn_in_place=False,
                         stall_ticks=stall_ticks,
-                        currently_sprinting=_safe_is_sprinting(frame),
+                        currently_sprinting=_safe_is_sprinting(
+                            frame,
+                            horizontal_scale=getattr(self, "capture_horizontal_scale", 1.0),
+                        ),
                         straight_patrol_ticks=straight_patrol_ticks,
                     )
                 _sync_sprint(frame, now, want=want_sprint)

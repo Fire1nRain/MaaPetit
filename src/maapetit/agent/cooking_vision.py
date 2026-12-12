@@ -23,14 +23,17 @@ Detects:
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
 
+from maapetit.agent.game_view import hud_roi, panel_roi, panel_x
 from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.daily.runtime import RESOURCE
+from maapetit.agent.vision import anisotropic_scale
 
 
 # Normalized 1280x720 ROIs with generous margins around calibrated UI positions.
@@ -201,8 +204,16 @@ class _RewardTitleTemplates:
 class CookingVision:
     """Fast (<1ms) background-invariant detector for cooking screens & safety guards."""
 
-    def __init__(self, image_root: Path = RESOURCE / "image" / "exploration"):
+    def __init__(
+        self,
+        image_root: Path = RESOURCE / "image" / "exploration",
+        *,
+        horizontal_scale_fn: Callable[[], float] | None = None,
+    ):
         self._image_root = image_root
+        self._horizontal_scale_fn = horizontal_scale_fn
+        self._scaled_cache: dict[tuple[int, float], Frame] = {}
+        self._title_cache: dict[float, _RewardTitleTemplates] = {}
         self._skip: _SkipTemplates | None = None
         self._reward_title: _RewardTitleTemplates | None = None
         self._continue_gray: Frame | None = None
@@ -213,6 +224,57 @@ class CookingVision:
         self._hq_title_gray: Frame | None = None
         self._hq_cancel_gray: Frame | None = None
         self._load_templates()
+
+    def horizontal_scale(self) -> float:
+        """Ultrawide horizontal squeeze of the frames this detector is fed."""
+        if self._horizontal_scale_fn is None:
+            return 1.0
+        try:
+            return min(1.0, max(0.4, float(self._horizontal_scale_fn())))
+        except Exception:
+            return 1.0
+
+    def _scaled(self, template: Frame | None) -> Frame | None:
+        """Narrow a template by the current horizontal squeeze (cached per scale)."""
+        if template is None:
+            return None
+        scale = self.horizontal_scale()
+        if scale >= 0.999:
+            return template
+        key = (id(template), scale)
+        cached = self._scaled_cache.get(key)
+        if cached is None:
+            cached = anisotropic_scale(template, scale_x=scale)
+            self._scaled_cache[key] = cached
+        return cached
+
+    def _scaled_reward_title(self) -> _RewardTitleTemplates | None:
+        """Reward-title templates re-baked for the current horizontal squeeze."""
+        title = self._reward_title
+        if title is None:
+            return None
+        scale = self.horizontal_scale()
+        if scale >= 0.999:
+            return title
+        cached = self._title_cache.get(scale)
+        if cached is None:
+            cached = _RewardTitleTemplates(
+                title_gray=anisotropic_scale(title.title_gray, scale_x=scale),
+                char_slices=tuple(
+                    (round(offset * scale), anisotropic_scale(slice_gray, scale_x=scale))
+                    for offset, slice_gray in title.char_slices
+                ),
+            )
+            self._title_cache[scale] = cached
+        return cached
+
+    def panel_roi(self, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+        """Map a 1280x720 centred-panel ROI onto the squeezed frame."""
+        return panel_roi(roi, self.horizontal_scale())
+
+    def hud_roi(self, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+        """Map a 1280x720 edge-anchored HUD ROI onto the squeezed frame."""
+        return hud_roi(roi, self.horizontal_scale())
 
     def _load_image(self, filename: str, flags: int) -> Frame | None:
         path = self._image_root / filename
@@ -343,33 +405,40 @@ class CookingVision:
         skip = self._skip
         if skip is None or frame.ndim != 3:
             return None
-        rx, ry, rw, rh = SKIP_ROI
+        esc_bgr = self._scaled(skip.esc_bgr)
+        esc_mask3 = skip.esc_mask3
+        icon_gray = self._scaled(skip.icon_gray)
+        if esc_bgr is None or icon_gray is None:
+            return None
+        scale = self.horizontal_scale()
+        rx, ry, rw, rh = self.hud_roi(SKIP_ROI)
         if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
             return None
 
         crop_bgr = frame[ry : ry + rh, rx : rx + rw]
-        esc_cc, ex, ey = self._safe_match_max(crop_bgr, skip.esc_bgr, skip.esc_mask3)
+        esc_cc, ex, ey = self._safe_match_max(crop_bgr, esc_bgr, esc_mask3)
         if esc_cc < SKIP_ESC_CC_THRESHOLD:
             return None
 
-        eh, ew = skip.esc_bgr.shape[:2]
+        eh, ew = esc_bgr.shape[:2]
         esc_patch = crop_bgr[ey : ey + eh, ex : ex + ew]
-        sq_res = cv2.matchTemplate(esc_patch, skip.esc_bgr, cv2.TM_SQDIFF_NORMED, mask=skip.esc_mask3)
+        sq_res = cv2.matchTemplate(esc_patch, esc_bgr, cv2.TM_SQDIFF_NORMED, mask=esc_mask3)
         esc_sq = 1.0 - float(np.nan_to_num(sq_res[0, 0], nan=1.0, posinf=1.0, neginf=1.0))
         if esc_sq < SKIP_ESC_SQ_THRESHOLD:
             return None
 
         crop_gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY)
-        ico_cc, ix, iy = self._safe_match_max(crop_gray, skip.icon_gray, skip.icon_alpha)
+        ico_cc, ix, iy = self._safe_match_max(crop_gray, icon_gray, skip.icon_alpha)
         if ico_cc < SKIP_ICON_CC_THRESHOLD:
             return None
 
         dx = ix - ex
         dy = abs(iy - ey)
-        if not (SKIP_DX_MIN <= dx <= SKIP_DX_MAX and dy <= SKIP_DY_MAX):
+        # The gap between the `[Esc]` keycap and `⏭` narrows with the horizontal squeeze.
+        if not (SKIP_DX_MIN * scale <= dx <= SKIP_DX_MAX * scale and dy <= SKIP_DY_MAX):
             return None
 
-        ih, iw = skip.icon_gray.shape[:2]
+        ih, iw = icon_gray.shape[:2]
         ico_patch = crop_gray[iy : iy + ih, ix : ix + iw]
         if skip.icon_fill_mask is not None and skip.icon_outline_mask is not None:
             fill_mean = float(ico_patch[skip.icon_fill_mask].mean())
@@ -438,10 +507,10 @@ class CookingVision:
 
     def detect_reward_title(self, frame: Frame) -> float | None:
         """Detect the golden `获得物品` banner alone (e.g., while `点击屏幕继续` is fading in)."""
-        title_tpl = self._reward_title
+        title_tpl = self._scaled_reward_title()
         if title_tpl is None or frame.ndim != 3:
             return None
-        tx0, ty0, tw, th = REWARD_TITLE_ROI
+        tx0, ty0, tw, th = self.panel_roi(REWARD_TITLE_ROI)
         if frame.shape[0] < ty0 + th or frame.shape[1] < tx0 + tw:
             return None
         title_match = self._match_reward_title(frame[ty0 : ty0 + th, tx0 : tx0 + tw], title_tpl)
@@ -449,12 +518,12 @@ class CookingVision:
 
     def detect_reward(self, frame: Frame) -> CookingHit | None:
         """Detect `获得物品` + `点击屏幕继续` cooking result screen."""
-        title_tpl = self._reward_title
-        continue_gray = self._continue_gray
+        title_tpl = self._scaled_reward_title()
+        continue_gray = self._scaled(self._continue_gray)
         if title_tpl is None or continue_gray is None or frame.ndim != 3:
             return None
-        cx0, cy0, cw, ch = REWARD_CONTINUE_ROI
-        tx0, ty0, tw, th = REWARD_TITLE_ROI
+        cx0, cy0, cw, ch = self.panel_roi(REWARD_CONTINUE_ROI)
+        tx0, ty0, tw, th = self.panel_roi(REWARD_TITLE_ROI)
         if frame.shape[0] < max(cy0 + ch, ty0 + th) or frame.shape[1] < max(cx0 + cw, tx0 + tw):
             return None
 
@@ -488,7 +557,7 @@ class CookingVision:
             or frame.ndim != 3
         ):
             return None
-        rx, ry, rw, rh = COOK_START_BTN_ROI
+        rx, ry, rw, rh = self.panel_roi(COOK_START_BTN_ROI)
         if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
             return None
 
@@ -499,7 +568,10 @@ class CookingVision:
         best_loc = (0, 0)
         best_tpl: Frame | None = None
         best_kind = "start"
-        for tpl_kind, tpl in (("start", self._start_btn_gray), ("start_hq", self._start_btn_hq_gray)):
+        for tpl_kind, tpl in (
+            ("start", self._scaled(self._start_btn_gray)),
+            ("start_hq", self._scaled(self._start_btn_hq_gray)),
+        ):
             if tpl is None:
                 continue
             cc, lx, ly = self._safe_match_max(crop_gray, tpl)
@@ -536,10 +608,11 @@ class CookingVision:
                 dimmed_yellow_ratio=dimmed_yellow_ratio,
             )
 
-        if self._insufficient_btn_gray is not None:
-            ins_cc, lx, ly = self._safe_match_max(crop_gray, self._insufficient_btn_gray)
+        insufficient_gray = self._scaled(self._insufficient_btn_gray)
+        if insufficient_gray is not None:
+            ins_cc, lx, ly = self._safe_match_max(crop_gray, insufficient_gray)
             if ins_cc >= COOK_START_CC_THRESHOLD:
-                th, tw = self._insufficient_btn_gray.shape[:2]
+                th, tw = insufficient_gray.shape[:2]
                 patch_gray = crop_gray[ly : ly + th, lx : lx + tw]
                 if float(patch_gray.std()) >= 10.0:
                     abs_x = rx + lx
@@ -559,17 +632,20 @@ class CookingVision:
         """Detect bottom-right `? 探索菜肴` button on unmastered recipe exploration screens."""
         if self._explore_btn_gray is None or frame.ndim != 3:
             return None
-        rx, ry, rw, rh = COOK_START_BTN_ROI
+        rx, ry, rw, rh = self.panel_roi(COOK_START_BTN_ROI)
         if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
             return None
 
         crop_bgr = frame[ry : ry + rh, rx : rx + rw]
         crop_gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY)
-        cc, lx, ly = self._safe_match_max(crop_gray, self._explore_btn_gray)
+        explore_gray = self._scaled(self._explore_btn_gray)
+        if explore_gray is None:
+            return None
+        cc, lx, ly = self._safe_match_max(crop_gray, explore_gray)
         if cc < COOK_EXPLORE_CC_THRESHOLD:
             return None
 
-        th, tw = self._explore_btn_gray.shape[:2]
+        th, tw = explore_gray.shape[:2]
         patch_bgr = crop_bgr[ly : ly + th, lx : lx + tw]
         hsv = cv2.cvtColor(patch_bgr, cv2.COLOR_BGR2HSV)
         teal = (
@@ -723,13 +799,13 @@ class CookingVision:
             return SlotSafetyReport(slots=tuple(inspected), allowed=False, blocked_reason="unknown_slot", max_quality=tier)
         return SlotSafetyReport(slots=tuple(inspected), allowed=True, blocked_reason="", max_quality=tier)
 
-    @staticmethod
-    def _match_hq_modal_structure(frame: Frame) -> bool:
+    def _match_hq_modal_structure(self, frame: Frame) -> bool:
         """Language-independent structural check for the centered high-quality confirm modal."""
         f = frame.astype(np.float32)
+        px = lambda value: panel_x(value, self.horizontal_scale())  # noqa: E731
         # 1. Dark brown-grey header bar on left/right sides away from centered title text.
-        hdr_l = f[138:172, 245:370]
-        hdr_r = f[138:172, 910:1035]
+        hdr_l = f[138:172, px(245):px(370)]
+        hdr_r = f[138:172, px(910):px(1035)]
         hdr_ref = np.array((61.0, 65.0, 67.0), dtype=np.float32)
         hdr_l_ok = float((np.linalg.norm(hdr_l - hdr_ref, axis=2) <= 28.0).mean())
         hdr_r_ok = float((np.linalg.norm(hdr_r - hdr_ref, axis=2) <= 28.0).mean())
@@ -737,7 +813,7 @@ class CookingVision:
             return False
 
         # 2. Opaque cream modal body below the ingredient rows.
-        body = f[430:535, 260:1020]
+        body = f[430:535, px(260):px(1020)]
         cream_ref = np.array((212.0, 234.0, 236.0), dtype=np.float32)
         cream_ok = float((np.linalg.norm(body - cream_ref, axis=2) <= 28.0).mean())
         if cream_ok < 0.70:
@@ -745,8 +821,8 @@ class CookingVision:
 
         # 3. Dual dark pill buttons at the bottom of the modal (`取消` left, `开始烹饪` right).
         btn_ref = np.array((42.0, 46.0, 53.0), dtype=np.float32)
-        left_btn = f[570:605, 435:620]
-        right_btn = f[570:605, 660:845]
+        left_btn = f[570:605, px(435):px(620)]
+        right_btn = f[570:605, px(660):px(845)]
         left_ok = float((np.linalg.norm(left_btn - btn_ref, axis=2) <= 30.0).mean())
         right_ok = float((np.linalg.norm(right_btn - btn_ref, axis=2) <= 30.0).mean())
         return left_ok >= 0.55 and right_ok >= 0.55
@@ -762,20 +838,23 @@ class CookingVision:
             return None
 
         title_cc = 0.0
-        if self._hq_title_gray is not None:
-            tx, ty, tw, th = HQ_TITLE_ROI
+        scale = self.horizontal_scale()
+        hq_title_gray = self._scaled(self._hq_title_gray)
+        if hq_title_gray is not None:
+            tx, ty, tw, th = self.panel_roi(HQ_TITLE_ROI)
             t_gray = cv2.cvtColor(frame[ty : ty + th, tx : tx + tw], cv2.COLOR_BGR2GRAY)
-            title_cc, _, _ = self._safe_match_max(t_gray, self._hq_title_gray)
+            title_cc, _, _ = self._safe_match_max(t_gray, hq_title_gray)
 
         cancel_cc = 0.0
         cancel_point = HQ_CANCEL_FALLBACK
         confirm_point = HQ_CONFIRM_FALLBACK
-        if self._hq_cancel_gray is not None:
-            cx, cy, cw, ch = HQ_CANCEL_ROI
+        hq_cancel_gray = self._scaled(self._hq_cancel_gray)
+        if hq_cancel_gray is not None:
+            cx, cy, cw, ch = self.panel_roi(HQ_CANCEL_ROI)
             c_gray = cv2.cvtColor(frame[cy : cy + ch, cx : cx + cw], cv2.COLOR_BGR2GRAY)
-            cancel_cc, lx, ly = self._safe_match_max(c_gray, self._hq_cancel_gray)
+            cancel_cc, lx, ly = self._safe_match_max(c_gray, hq_cancel_gray)
             if cancel_cc >= HQ_STRUCTURAL_CANCEL_CC:
-                cth, ctw = self._hq_cancel_gray.shape[:2]
+                cth, ctw = hq_cancel_gray.shape[:2]
                 cancel_point = (int(cx + lx + ctw // 2), int(cy + ly + cth // 2))
                 confirm_point = (
                     int(min(840, max(665, cancel_point[0] + HQ_CONFIRM_BUTTON_DX))),
@@ -790,6 +869,14 @@ class CookingVision:
         )
         if not matched:
             return None
+
+        # Fallback points are calibrated 1280x720 panel coordinates; detected points are
+        # already in the frame. Map only the fallbacks so every consumer gets frame-space
+        # coordinates and `Runtime.click` stays correct.
+        if cancel_point is HQ_CANCEL_FALLBACK or cancel_point == HQ_CANCEL_FALLBACK:
+            cancel_point = (panel_x(HQ_CANCEL_FALLBACK[0], scale), HQ_CANCEL_FALLBACK[1])
+        if confirm_point is HQ_CONFIRM_FALLBACK or confirm_point == HQ_CONFIRM_FALLBACK:
+            confirm_point = (panel_x(HQ_CONFIRM_FALLBACK[0], scale), HQ_CONFIRM_FALLBACK[1])
 
         return HighQualityWarningHit(
             cancel_point=cancel_point,

@@ -32,6 +32,7 @@ from maapetit.agent.game_keys import Binding
 from maapetit.agent.game_view import (
     DisplayProfile,
     GameFrameSizeError,
+    panel_x,
     require_game_frame,
     scale_bottom_anchored_roi,
 )
@@ -41,6 +42,7 @@ from maapetit.agent.navigation.controller import ForegroundInput, scroll_control
 from maapetit.agent.navigation.models import GameWindowClosed
 from maapetit.agent.scheduling import PeriodicSchedule
 from maapetit.agent.task_control import TaskStopped, active_session
+from maapetit.agent.vision import anisotropic_scale
 
 if TYPE_CHECKING:
     from maapetit.agent.claim_assist import CollectionAssistVision
@@ -380,10 +382,13 @@ class PickupDetector:
         exact_labels: Iterable[str] = DEFAULT_PICKUP_EXACT_LABELS,
         blacklist: Iterable[str] = (),
         extra_whitelist: Iterable[str] = (),
+        horizontal_scale_fn: Callable[[], float] | None = None,
     ):
         self._image_root = image_root
         self._f_tpl = self._load_bgr("interact_f.png")
         self._pickup_tpl = self._load_bgr("pickup_text.png")
+        self._horizontal_scale_fn = horizontal_scale_fn
+        self._scaled_templates: dict[float, tuple[Frame | None, Frame | None]] = {}
         self._exact_labels: tuple[str, ...] = ()
         self._blacklist: tuple[str, ...] = ()
         self._extra_whitelist: tuple[str, ...] = ()
@@ -394,6 +399,32 @@ class PickupDetector:
             blacklist=blacklist,
             extra_whitelist=extra_whitelist,
         )
+
+    def _horizontal_scale(self) -> float:
+        if self._horizontal_scale_fn is None:
+            return 1.0
+        try:
+            return min(1.0, max(0.4, float(self._horizontal_scale_fn())))
+        except Exception:
+            return 1.0
+
+    @staticmethod
+    def _panel_x(x: int, horizontal_scale: float) -> int:
+        """Map a centred-panel reference x into a horizontally squeezed frame."""
+        return panel_x(x, horizontal_scale)
+
+    def _templates(self) -> tuple[Frame | None, Frame | None]:
+        """Templates re-baked for the current horizontal squeeze."""
+        scale = self._horizontal_scale()
+        cached = self._scaled_templates.get(scale)
+        if cached is not None:
+            return cached
+        pair = (
+            anisotropic_scale(self._f_tpl, scale_x=scale) if self._f_tpl is not None else None,
+            anisotropic_scale(self._pickup_tpl, scale_x=scale) if self._pickup_tpl is not None else None,
+        )
+        self._scaled_templates[scale] = pair
+        return pair
 
     def configure_filter(
         self,
@@ -454,15 +485,20 @@ class PickupDetector:
         return (1.0 - sq_val, float(cc_val), lx, ly)
 
     @staticmethod
-    def _has_trailing_pill_text(crop: Frame, lx: int, ly: int, th: int) -> bool:
+    def _has_trailing_pill_text(
+        crop: Frame, lx: int, ly: int, th: int, *, horizontal_scale: float = 1.0,
+    ) -> bool:
         """Return True if the charcoal interact pill continues with text after `拾取`.
 
         In `pickup_text.png` (80x34), `拾取` spans x=17..55 and x=56..79 is dark charcoal
         fill (~BGR [43, 46, 54]). Checking in-pill columns beyond x=58 distinguishes bare
         `[F] 拾取` (even on bright snow backgrounds) from extended prompts like `[F] 拾取雪球`.
+        The column offsets are scaled by `horizontal_scale` because ultrawide narrows the
+        pill (and therefore the template) horizontally.
         """
-        x1 = lx + 58
-        x2 = min(crop.shape[1], lx + 124)
+        scale = min(1.0, max(0.4, float(horizontal_scale)))
+        x1 = lx + max(1, round(58 * scale))
+        x2 = min(crop.shape[1], lx + max(2, round(124 * scale)))
         if x2 - x1 < 8:
             return False
         top = crop[max(0, ly + 1) : min(crop.shape[0], ly + 5), x1:x2]
@@ -489,11 +525,13 @@ class PickupDetector:
         )
         return int(cream_ink.sum()) >= 12
 
-    @staticmethod
-    def _pill_sig(frame: Frame, fy: int) -> I16Array:
+    def _pill_sig(self, frame: Frame, fy: int) -> I16Array:
         y1 = max(0, fy - 20)
         y2 = min(720, fy + 20)
-        crop = frame[y1:y2, 875:1055]
+        h_scale = self._horizontal_scale()
+        x1 = self._panel_x(875, h_scale)
+        x2 = max(x1 + 1, self._panel_x(1055, h_scale))
+        crop = frame[y1:y2, x1:x2]
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         return cv2.resize(gray, (36, 10), interpolation=cv2.INTER_AREA).astype(np.int16)
 
@@ -525,26 +563,34 @@ class PickupDetector:
 
         fy = 445
         f_matched = False
-        if self._f_tpl is not None:
+        h_scale = self._horizontal_scale()
+        f_tpl, pickup_tpl = self._templates()
+        if f_tpl is not None:
             fx, fy0, fw, fh = INTERACT_F_ROI
-            sq_f, cc_f, _, ly = self._match_bgr(frame[fy0 : fy0 + fh, fx : fx + fw], self._f_tpl)
+            fx0 = self._panel_x(fx, h_scale)
+            fx1 = max(fx0 + 1, self._panel_x(fx + fw, h_scale))
+            sq_f, cc_f, _, ly = self._match_bgr(frame[fy0 : fy0 + fh, fx0:fx1], f_tpl)
             if cc_f < INTERACT_F_CC_THRESHOLD or sq_f < INTERACT_F_SQ_THRESHOLD:
                 self.reset_cache()
                 return None
-            fy = fy0 + ly + self._f_tpl.shape[0] // 2
+            fy = fy0 + ly + f_tpl.shape[0] // 2
             f_matched = True
 
         # Fast template path (<0.4ms) for bare `[F] 拾取` only; extended labels like `[F] 拾取雪球`
         # carry trailing cream ink inside the pill and must fall through to exact OCR evaluation.
-        if self._pickup_tpl is not None and self.is_whitelisted(PICKUP_LABEL_PICK):
+        if pickup_tpl is not None and self.is_whitelisted(PICKUP_LABEL_PICK):
             ry = max(0, fy - 26)
             rh = min(52, 720 - ry)
-            crop = frame[ry : ry + rh, PICKUP_PILL_X : PICKUP_PILL_X + PICKUP_PILL_W]
-            sq_p, cc_p, lx_p, ly_p = self._match_bgr(crop, self._pickup_tpl)
+            px0 = self._panel_x(PICKUP_PILL_X, h_scale)
+            px1 = max(px0 + 1, self._panel_x(PICKUP_PILL_X + PICKUP_PILL_W, h_scale))
+            crop = frame[ry : ry + rh, px0:px1]
+            sq_p, cc_p, lx_p, ly_p = self._match_bgr(crop, pickup_tpl)
             if (
                 cc_p >= PICKUP_TEXT_CC_THRESHOLD
                 and sq_p >= PICKUP_TEXT_SQ_THRESHOLD
-                and not self._has_trailing_pill_text(crop, lx_p, ly_p, self._pickup_tpl.shape[0])
+                and not self._has_trailing_pill_text(
+                    crop, lx_p, ly_p, pickup_tpl.shape[0], horizontal_scale=h_scale
+                )
             ):
                 self.reset_cache()
                 return PickupHit("template", PICKUP_LABEL_PICK)
@@ -1107,7 +1153,9 @@ class Exploration(Runtime):
             vertical_scale_fn=lambda: self.capture_vertical_scale,
             horizontal_scale_fn=lambda: self.capture_horizontal_scale,
         )
-        self._pickup = PickupDetector()
+        self._pickup = PickupDetector(
+            horizontal_scale_fn=lambda: self.capture_horizontal_scale,
+        )
         self._fishing_vision: FishingVision | None = None
         self._food_vision: FoodVision | None = None
         self._tongs_vision: TongsVision | None = None
@@ -1356,6 +1404,7 @@ class Exploration(Runtime):
         self.frame_viewport = viewport
         session = active_session()
         self._viewport_generation = session.generation if session is not None else None
+        self._sync_display_profile(viewport)
         return viewport.normalize(frame)
 
     def _advance_dialogue(self, adapter: ForegroundInput, foreground: bool, *, prefer_bg_click: bool = False) -> bool:
@@ -1760,7 +1809,9 @@ class Exploration(Runtime):
         if cooking_on:
             from maapetit.agent.cooking_vision import CookingSkipController, CookingVision, SAFE_CONTINUE_CLICK
             cook_continue_pt = SAFE_CONTINUE_CLICK
-            self._cooking_vision = CookingVision()
+            self._cooking_vision = CookingVision(
+                horizontal_scale_fn=lambda: self.capture_horizontal_scale,
+            )
             if not self._cooking_vision.ready:
                 self.log("缺少辅助做菜识别模板（resource/image/exploration/cook_*.png），辅助做菜将跳过。")
                 cooking_on = False
@@ -1778,7 +1829,10 @@ class Exploration(Runtime):
         craft_ctrl = None
         if crafting_on:
             from maapetit.agent.crafting_vision import CraftingSkipController, CraftingVision
-            self._crafting_vision = CraftingVision(skip_vision=self._cooking_vision)
+            self._crafting_vision = CraftingVision(
+                skip_vision=self._cooking_vision,
+                horizontal_scale_fn=lambda: self.capture_horizontal_scale,
+            )
             if not self._crafting_vision.ready:
                 self.log("缺少辅助制作识别模板（resource/image/exploration/craft_*.png），辅助制作将跳过。")
                 crafting_on = False
@@ -2380,7 +2434,11 @@ class Exploration(Runtime):
                     if (
                         frame is not None
                         and not in_dialogue_guard
-                        and sprint_button_state(frame, vertical_scale=self.capture_vertical_scale) is False
+                        and sprint_button_state(
+                            frame,
+                            vertical_scale=self.capture_vertical_scale,
+                            horizontal_scale=self.capture_horizontal_scale,
+                        ) is False
                         and adapter.foreground()
                         and not self.stopped
                     ):

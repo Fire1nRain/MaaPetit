@@ -13,9 +13,17 @@ import numpy as np
 from maapetit.agent.daily.exploration import ARROW_ROI, DialogueDetector, Exploration, QUOTE_ROI
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent import fishing_vision as fv_mod
+from maapetit.agent.display_detect import remember_display_profile
 from maapetit.agent.game_view import (
     DisplayProfile,
     GameFrameSizeError,
+    anchor_roi,
+    click_hud,
+    click_panel,
+    hud_roi,
+    hud_x,
+    panel_roi,
+    panel_x,
     parse_game_frame,
     require_game_frame,
     scale_bottom_anchored_roi,
@@ -53,17 +61,21 @@ class TestDisplayProfiles(unittest.TestCase):
             tasker=SimpleNamespace(controller=controller, stopping=False),
         )
 
-    def test_default_keeps_reference_and_rejects_16x10(self):
+    def test_default_keeps_reference_and_auto_detects_16x10(self):
         self.assertEqual(self.option["default_case"], DisplayProfile.WINDOWED)
         frame = np.full((720, 1280, 3), 60, dtype=np.uint8)
         runtime = Runtime(self.make_context(frame, profile=None))
         self.assertIs(runtime.capture(), frame)
         runtime.click(640, 620, post_delay=0)
         runtime.controller.post_click.assert_called_once_with(640, 620)
+        self.assertEqual(runtime.display_profile, DisplayProfile.WINDOWED)
 
+        # A 16:10 capture under the default option is now classified from the frame
+        # itself instead of aborting the task with a hint.
         runtime.controller.cached_image = np.full((720, 1152, 3), 60, dtype=np.uint8)
-        with self.assertRaisesRegex(GameFrameSizeError, "16:10 全屏"):
-            runtime.capture()
+        self.assertEqual(runtime.capture().shape, (720, 1280, 3))
+        self.assertEqual(runtime.display_profile, DisplayProfile.FULLSCREEN)
+        self.assertAlmostEqual(runtime.capture_vertical_scale, 0.9, places=3)
 
     def test_fullscreen_normalizes_native_capture_and_inverse_maps_click(self):
         capture = np.full((720, 1152, 3), 60, dtype=np.uint8)
@@ -184,7 +196,6 @@ class TestDisplayProfiles(unittest.TestCase):
         for size, expected in (
             ((3440, 1440), 1280 / 3440 * 1440 / 720),
             ((2560, 1080), 1280 / 2560 * 1080 / 720),
-            ((3840, 1080), 0.5),
         ):
             viewport = require_game_frame(
                 np.full((size[1], size[0], 3), 60, dtype=np.uint8), DisplayProfile.ULTRAWIDE,
@@ -240,9 +251,21 @@ class TestDisplayProfiles(unittest.TestCase):
         self.assertEqual(viewport.left, 0)
         self.assertEqual(viewport.content_size, (3440, 1440))
 
-    def test_ultrawide_is_rejected_with_a_profile_hint_under_windowed(self):
-        with self.assertRaisesRegex(GameFrameSizeError, "超宽屏"):
-            require_game_frame(np.full((1440, 3440, 3), 60, dtype=np.uint8), DisplayProfile.WINDOWED)
+    def test_ultrawide_is_auto_detected_under_windowed(self):
+        """The configured option is a hint: the frame's own aspect decides the geometry."""
+        viewport = require_game_frame(
+            np.full((1440, 3440, 3), 60, dtype=np.uint8), DisplayProfile.WINDOWED,
+        )
+        self.assertTrue(viewport.is_ultrawide)
+        self.assertEqual(viewport.detected_profile, DisplayProfile.ULTRAWIDE)
+
+    def test_super_ultrawide_reports_an_actionable_message(self):
+        """32:9 and wider stay unsupported, and say so instead of silently mis-clicking."""
+        for size in ((5120, 1440), (3840, 1080)):
+            with self.assertRaisesRegex(GameFrameSizeError, "32:9"):
+                require_game_frame(
+                    np.full((size[1], size[0], 3), 60, dtype=np.uint8), DisplayProfile.ULTRAWIDE,
+                )
 
     def test_anisotropic_scale_squeezes_only_width(self):
         image = np.zeros((40, 60, 3), dtype=np.uint8)
@@ -293,3 +316,190 @@ class TestDisplayProfiles(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestUltrawideAnchorMapping(unittest.TestCase):
+    """Panels sit in the centred 16:9 band; HUD keeps its distance to the screen edge."""
+
+    H_SCALE = 0.7442  # 3440x1440
+
+    def test_panel_points_move_towards_the_centre(self):
+        self.assertEqual(panel_x(640, self.H_SCALE), 640)
+        self.assertEqual(panel_x(830, self.H_SCALE), 781)
+        self.assertEqual(panel_x(326, self.H_SCALE), 406)
+        # Symmetric around the centre.
+        self.assertAlmostEqual(panel_x(0, self.H_SCALE) - 640, 640 - panel_x(1280, self.H_SCALE), delta=1)
+
+    def test_hud_points_move_towards_the_nearest_edge(self):
+        self.assertEqual(hud_x(0, self.H_SCALE), 0)
+        self.assertEqual(hud_x(1280, self.H_SCALE), 1280)
+        self.assertEqual(hud_x(1202, self.H_SCALE), 1222)
+        self.assertEqual(hud_x(1222, self.H_SCALE), 1237)
+
+    def test_mapping_is_identity_at_16x9(self):
+        for x in (0, 326, 640, 830, 1222, 1280):
+            self.assertEqual(panel_x(x, 1.0), x)
+            self.assertEqual(hud_x(x, 1.0), x)
+
+    def test_anchor_roi_covers_every_interpretation(self):
+        # A tight panel ROI: the raw and HUD readings both miss part of the target, so the
+        # union must span from the HUD reading to the panel reading.
+        left, _y, width, _h = anchor_roi((830, 340, 50, 180), self.H_SCALE)
+        self.assertLessEqual(left, panel_x(830, self.H_SCALE))
+        self.assertGreaterEqual(left + width, panel_x(880, self.H_SCALE))
+        # A generous edge ROI stays generous.
+        self.assertEqual(anchor_roi((0, 0, 1280, 720), self.H_SCALE), (0, 0, 1280, 720))
+
+    def test_panel_and_hud_roi_disagree_but_anchor_roi_is_a_superset(self):
+        roi = (1202, 640, 44, 55)
+        panel = panel_roi(roi, self.H_SCALE)
+        hud = hud_roi(roi, self.H_SCALE)
+        self.assertNotEqual(panel[0], hud[0])
+        merged = anchor_roi(roi, self.H_SCALE)
+        for candidate in (roi, panel, hud):
+            self.assertLessEqual(merged[0], candidate[0])
+            self.assertGreaterEqual(merged[0] + merged[2], candidate[0] + candidate[2])
+
+    def test_hardcoded_clicks_use_the_right_anchor(self):
+        clicks: list[tuple[int, int]] = []
+
+        class _Runtime:
+            frame_viewport = None
+
+            def click(self, x, y, *, post_delay=0.45):
+                clicks.append((x, y))
+                return True
+
+        runtime = _Runtime()
+        runtime.frame_viewport = require_game_frame(
+            np.full((1440, 3440, 3), 60, dtype=np.uint8), DisplayProfile.ULTRAWIDE,
+        )
+        # The phone's mail icon: centred panel, so it sits at 1176 in the capture, not 989.
+        self.assertTrue(click_panel(runtime, 368, 615))
+        self.assertEqual(clicks[-1], (panel_x(368, runtime.frame_viewport.horizontal_scale), 615))
+        # The top-right close X: edge-anchored, so it moves outwards.
+        self.assertTrue(click_hud(runtime, 1222, 40))
+        self.assertEqual(clicks[-1], (hud_x(1222, runtime.frame_viewport.horizontal_scale), 40))
+
+    def test_search_roi_expands_only_on_ultrawide(self):
+        runtime = Runtime.__new__(Runtime)
+        runtime.frame_viewport = require_game_frame(
+            np.full((1440, 3440, 3), 60, dtype=np.uint8), DisplayProfile.ULTRAWIDE,
+        )
+        expanded = runtime._search_roi((830, 340, 50, 180), "auto")
+        self.assertLess(expanded[0], 830)
+        self.assertEqual(runtime._search_roi((830, 340, 50, 180), "world"), [830, 340, 50, 180])
+
+        runtime.frame_viewport = None
+        self.assertEqual(runtime._search_roi((830, 340, 50, 180), "auto"), [830, 340, 50, 180])
+
+
+class TestDisplayAutoDetectPersistence(unittest.TestCase):
+    def test_detected_profile_is_written_back_into_the_mxu_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "config").mkdir()
+            path = root / "config" / "mxu-MaaPetit.json"
+            path.write_text(
+                json.dumps({"globalOptionValues": {"GameDisplayProfile": {"type": "select", "caseName": "Windowed16x9"}}}),
+                encoding="utf-8",
+            )
+            self.assertTrue(remember_display_profile(root, DisplayProfile.ULTRAWIDE))
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["globalOptionValues"]["GameDisplayProfile"]["caseName"], "Ultrawide")
+            # Second call is a no-op.
+            self.assertFalse(remember_display_profile(root, DisplayProfile.ULTRAWIDE))
+
+    def test_missing_config_is_not_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(remember_display_profile(Path(tmp), DisplayProfile.ULTRAWIDE))
+
+class TestUltrawideEndToEnd(unittest.TestCase):
+    """Render a 16:9 screen into the centred band of a 21:9 capture and detect it back.
+
+    This is the failure mode users hit: panels live in the centred band, so a detector
+    that only compensates the vertical axis (or none at all) silently stops matching.
+    """
+
+    UI_SCALE = 2.0  # 3440x1440
+    BAND = round(1280 * UI_SCALE)
+    LEFT = (3440 - BAND) // 2
+
+    def _capture_from_reference(self, reference: np.ndarray) -> np.ndarray:
+        capture = np.full((1440, 3440, 3), (40, 44, 48), dtype=np.uint8)
+        capture[:, self.LEFT:self.LEFT + self.BAND] = cv2.resize(
+            reference, (self.BAND, 1440), interpolation=cv2.INTER_CUBIC
+        )
+        return capture
+
+    def test_cook_start_button_is_detected_and_clicked_at_the_right_pixel(self):
+        from maapetit.agent.cooking_vision import COOK_START_BTN_ROI, CookingVision
+
+        template = cv2.imdecode(
+            np.fromfile(str(ROOT / "resource" / "image" / "exploration" / "cook_start_btn.png"), np.uint8),
+            cv2.IMREAD_COLOR,
+        )
+        self.assertIsNotNone(template)
+        reference = np.full((720, 1280, 3), (210, 214, 218), dtype=np.uint8)
+        bx, by, bw, bh = COOK_START_BTN_ROI
+        x0 = bx + (bw - template.shape[1]) // 2
+        y0 = by + (bh - template.shape[0]) // 2
+        reference[y0:y0 + template.shape[0], x0:x0 + template.shape[1]] = template
+        true_centre = (x0 + template.shape[1] // 2, y0 + template.shape[0] // 2)
+
+        # Unchanged on a plain 16:9 screen.
+        baseline = CookingVision(horizontal_scale_fn=lambda: 1.0).detect_cook_button(reference)
+        self.assertIsNotNone(baseline)
+        self.assertEqual(baseline.click_point, true_centre)
+
+        capture = self._capture_from_reference(reference)
+        viewport, _ = parse_game_frame(capture, DisplayProfile.ULTRAWIDE)
+        normalized = viewport.normalize(capture)
+
+        # Without squeeze compensation the squeezed glyph no longer matches.
+        self.assertIsNone(CookingVision(horizontal_scale_fn=lambda: 1.0).detect_cook_button(normalized))
+
+        hit = CookingVision(
+            horizontal_scale_fn=lambda: viewport.horizontal_scale
+        ).detect_cook_button(normalized)
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit.kind, "start")
+        self.assertTrue(hit.enabled)
+        self.assertGreater(hit.score, 0.9)
+        # The click maps back onto the button in the real capture, to the pixel.
+        expected = (self.LEFT + true_centre[0] * self.UI_SCALE, true_centre[1] * self.UI_SCALE)
+        clicked = viewport.to_capture(*hit.click_point)
+        self.assertAlmostEqual(clicked[0], expected[0], delta=1)
+        self.assertAlmostEqual(clicked[1], expected[1], delta=1)
+
+    def test_pickup_prompt_is_found_in_the_centred_band(self):
+        from maapetit.agent.daily.exploration import INTERACT_F_ROI, PICKUP_PILL_X, PICKUP_PILL_W, PickupDetector
+
+        f_tpl = cv2.imdecode(
+            np.fromfile(str(ROOT / "resource" / "image" / "exploration" / "interact_f.png"), np.uint8),
+            cv2.IMREAD_COLOR,
+        )
+        pill_tpl = cv2.imdecode(
+            np.fromfile(str(ROOT / "resource" / "image" / "exploration" / "pickup_text.png"), np.uint8),
+            cv2.IMREAD_COLOR,
+        )
+        self.assertIsNotNone(f_tpl)
+        self.assertIsNotNone(pill_tpl)
+        reference = np.full((720, 1280, 3), (46, 92, 117), dtype=np.uint8)
+        fx, fy0, _fw, _fh = INTERACT_F_ROI
+        reference[360:360 + f_tpl.shape[0], fx:fx + f_tpl.shape[1]] = f_tpl
+        # The pill is matched in a band around the `[F]` badge's detected centre.
+        pill_y = fy0 + 20 + f_tpl.shape[0] // 2 - 17
+        reference[pill_y:pill_y + pill_tpl.shape[0], PICKUP_PILL_X:PICKUP_PILL_X + pill_tpl.shape[1]] = pill_tpl
+        del PICKUP_PILL_W
+
+        baseline = PickupDetector(horizontal_scale_fn=lambda: 1.0)
+        self.assertIsNotNone(baseline.detect(reference))
+
+        capture = self._capture_from_reference(reference)
+        viewport, _ = parse_game_frame(capture, DisplayProfile.ULTRAWIDE)
+        normalized = viewport.normalize(capture)
+        squeezed = PickupDetector(horizontal_scale_fn=lambda: viewport.horizontal_scale)
+        hit = squeezed.detect(normalized)
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit.label, "拾取")
+

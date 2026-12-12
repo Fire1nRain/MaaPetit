@@ -12,7 +12,14 @@ from maa.define import OCRResult, RecognitionDetail, Rect
 from maapetit.agent.diagnostics import FailureEvidence
 from maapetit.agent.img_types import Frame
 from maapetit.agent.game_keys import DEFAULTS, GameKeys, parse_key
-from maapetit.agent.game_view import DisplayProfile, GameViewport, REFERENCE_VIEWPORT, display_profile, parse_game_frame
+from maapetit.agent.game_view import (
+    DisplayProfile,
+    GameViewport,
+    REFERENCE_VIEWPORT,
+    display_profile,
+    parse_game_frame,
+)
+from maapetit.agent.display_detect import describe_viewport, profile_label, remember_display_profile
 from maapetit.agent.message_log import write_message
 from maapetit.agent.navigation.controller import ForegroundInput, scroll_controller, swipe_controller
 from maapetit.agent.task_control import active_session, task_time
@@ -130,6 +137,7 @@ class Runtime:
         self.game_keys = GameKeys(context)
         self._evidence = session.evidence if session else FailureEvidence()
         self._input: ForegroundInput | None = None
+        self._profile_synced = False
         from .ui import GameUI
         self.ui = GameUI(self)
 
@@ -209,8 +217,74 @@ class Runtime:
             session.evidence.remember_frame(normalized, generation)
         self.frame_viewport = viewport
         self._viewport_generation = generation
+        self._sync_display_profile(viewport)
         record_perf_sample("capture", elapsed_ms, frame_wh=viewport.frame_size)
         return normalized
+
+    def _sync_display_profile(self, viewport: GameViewport) -> None:
+        """Adopt the profile the capture actually belongs to.
+
+        `parse_game_frame` already derives the geometry from the frame, so this only
+        aligns the recorded option with reality: the rest of the task (and the client's
+        dropdown, via MXU's config) then describes the window the user is really using.
+        """
+        detected = viewport.detected_profile
+        if detected == self.display_profile:
+            return
+        previous = self.display_profile
+        self.display_profile = detected
+        session = active_session()
+        if session is None:
+            # No task session (unit tests, ad-hoc probes): adopt the geometry silently.
+            return
+        session.display_profile = detected
+        if self._profile_synced:
+            return
+        self._profile_synced = True
+        remember_display_profile(ROOT, detected)
+        self.log(
+            f"已自动识别游戏画面为 {describe_viewport(viewport)}，"
+            f"画面配置由「{profile_label(previous)}」切换为「{profile_label(detected)}」。"
+        )
+
+    @property
+    def viewport(self) -> GameViewport:
+        """The geometry of the most recent capture (reference viewport before any)."""
+        return self.frame_viewport or REFERENCE_VIEWPORT
+
+    def anchor_roi(self, roi: Sequence[int]) -> tuple[int, int, int, int]:
+        """Widen a reference ROI so panel, HUD and world layouts are all covered."""
+        x, y, w, h = (int(v) for v in roi)
+        return self.viewport.anchor_roi((x, y, w, h))
+
+    def panel_roi(self, roi: Sequence[int]) -> tuple[int, int, int, int]:
+        """Map a centred-panel reference ROI onto the normalized frame."""
+        x, y, w, h = (int(v) for v in roi)
+        return self.viewport.panel_roi((x, y, w, h))
+
+    def hud_roi(self, roi: Sequence[int]) -> tuple[int, int, int, int]:
+        """Map an edge-anchored HUD reference ROI onto the normalized frame."""
+        x, y, w, h = (int(v) for v in roi)
+        return self.viewport.hud_roi((x, y, w, h))
+
+    def _search_roi(self, roi: Sequence[int], anchor: str) -> list[int]:
+        """Resolve a reference ROI to the region searched in the normalized frame.
+
+        `anchor="auto"` (the default) unions the panel, HUD and world interpretations,
+        which is safe for every layout: a wrong guess only widens the search. Pass
+        `"panel"`, `"hud"` or `"world"` to pin an exact interpretation.
+        """
+        x, y, w, h = (int(v) for v in roi)
+        box = (x, y, w, h)
+        if anchor == "world":
+            resolved = box
+        elif anchor == "panel":
+            resolved = self.viewport.panel_roi(box)
+        elif anchor == "hud":
+            resolved = self.viewport.hud_roi(box)
+        else:
+            resolved = self.viewport.anchor_roi(box)
+        return [int(v) for v in resolved]
 
     @property
     def capture_vertical_scale(self) -> float:
@@ -221,13 +295,16 @@ class Runtime:
         return self.frame_viewport.horizontal_scale if self.frame_viewport is not None else 1.0
 
     def _input_viewport(self) -> GameViewport:
+        # Prefer the geometry of the most recent capture: it is the only description of
+        # the window we have actually measured, and a stale one still beats assuming 16:9
+        # on an ultrawide screen. The task loop's own `capture()` refreshes it.
+        if self.frame_viewport is not None:
+            return self.frame_viewport
         if self.display_profile == DisplayProfile.WINDOWED:
+            # Nothing captured yet and the option says 16:9: skip the extra screencap.
             return REFERENCE_VIEWPORT
-        session = active_session()
-        if self.frame_viewport is None or (session is not None and self._viewport_generation != session.generation):
-            self.capture()
-        assert self.frame_viewport is not None
-        return self.frame_viewport
+        self.capture()
+        return self.frame_viewport or REFERENCE_VIEWPORT
 
     def move(self, x: int, y: int) -> bool:
         self._foreground_guard(require_foreground=True)
@@ -274,6 +351,40 @@ class Runtime:
     def click_box(self, box: tuple[int, int, int, int], *, post_delay: float = 0.45) -> bool:
         x, y, w, h = box
         return self.click(x + w // 2, y + h // 2, post_delay=post_delay)
+
+    def click_panel(self, x: int, y: int, *, post_delay: float = 0.45) -> bool:
+        """Click a hard-coded reference point that lives in the centred 16:9 panel band.
+
+        Detected boxes do not need this: they already sit in the normalized frame and
+        `click` maps them back exactly. Hard-coded points are the ones that must declare
+        which layout they belong to, otherwise ultrawide shifts them by hundreds of
+        pixels (the phone's mail icon at 368 lands at 1176, not 989).
+        """
+        viewport = self._input_viewport()
+        cx, cy = viewport.to_capture_panel(x, y)
+        return self._click_capture(cx, cy, viewport, post_delay=post_delay)
+
+    def click_hud(self, x: int, y: int, *, post_delay: float = 0.45) -> bool:
+        """Click a hard-coded reference point anchored to the nearest screen edge."""
+        viewport = self._input_viewport()
+        cx, cy = viewport.to_capture_hud(x, y)
+        return self._click_capture(cx, cy, viewport, post_delay=post_delay)
+
+    def _click_capture(
+        self, cx: int, cy: int, viewport: GameViewport, *, post_delay: float = 0.45,
+    ) -> bool:
+        self._foreground_guard()
+        if self._use_background_input():
+            succeeded = bool(
+                self._foreground_input().click_window_pos(
+                    cx, cy, with_cursor_pos=True, hold_alt=False, ref_size=viewport.frame_size,
+                )
+            )
+        else:
+            succeeded = bool(self.controller.post_click(cx, cy).wait().succeeded)
+        if succeeded and post_delay > 0:
+            self.sleep(post_delay)
+        return succeeded
 
     def swipe(
         self,
@@ -432,9 +543,11 @@ class Runtime:
         *,
         roi: Sequence[int] = FULL_ROI,
         frame: Frame | None = None,
+        anchor: str = "auto",
     ) -> list[OCRHit]:
         image = self.capture() if frame is None else frame
-        image, ocr_roi, scale_back = _desquash_ocr_input(image, roi, self.capture_horizontal_scale)
+        search = self._search_roi(roi, anchor)
+        image, ocr_roi, scale_back = _desquash_ocr_input(image, search, self.capture_horizontal_scale)
         override = {
             "MaaPetit_Daily_OCR": {
                 "roi": ocr_roi,
@@ -458,11 +571,12 @@ class Runtime:
         exact: bool = False,
         regex: bool = False,
         ignore_case: bool = False,
+        anchor: str = "auto",
     ) -> OCRHit | None:
         pattern_list = [patterns] if isinstance(patterns, str) else list(patterns)
         if not pattern_list:
             return None
-        hits = self.ocr(roi=roi, frame=frame)
+        hits = self.ocr(roi=roi, frame=frame, anchor=anchor)
         flags = re.IGNORECASE if ignore_case else 0
         for pattern in pattern_list:
             if ignore_case and not regex:
@@ -487,8 +601,9 @@ class Runtime:
         frame: Frame | None = None,
         exact: bool = False,
         regex: bool = False,
+        anchor: str = "auto",
     ) -> OCRHit | None:
-        hit = self.find_text(patterns, roi=roi, frame=frame, exact=exact, regex=regex)
+        hit = self.find_text(patterns, roi=roi, frame=frame, exact=exact, regex=regex, anchor=anchor)
         if hit is None:
             return None
         if self.click_box(hit.box, post_delay=post_delay):
@@ -504,11 +619,12 @@ class Runtime:
         interval: float = 0.45,
         exact: bool = False,
         regex: bool = False,
+        anchor: str = "auto",
     ) -> OCRHit | None:
         self._sync_session_background()
         deadline = task_time.monotonic() + max(0.1, float(timeout))
         while not self.stopped:
-            hit = self.find_text(patterns, roi=roi, exact=exact, regex=regex)
+            hit = self.find_text(patterns, roi=roi, exact=exact, regex=regex, anchor=anchor)
             if hit is not None:
                 return hit
             self._sync_session_background()
@@ -524,6 +640,7 @@ class Runtime:
         roi: Sequence[int] = FULL_ROI,
         threshold: float = 0.8,
         frame: Frame | None = None,
+        anchor: str = "auto",
     ) -> tuple[int, int, int, int] | None:
         self._sync_session_background()
         tpl_list = [templates] if isinstance(templates, str) else list(templates)
@@ -535,7 +652,7 @@ class Runtime:
         override = {
             "MaaPetit_UITemplate": {
                 "custom_recognition_param": {
-                    "roi": [int(v) for v in roi],
+                    "roi": [int(v) for v in self._search_roi(roi, anchor)],
                     "template": existing,
                     "threshold": threshold,
                     "scale_x": round(self.capture_horizontal_scale, 4),

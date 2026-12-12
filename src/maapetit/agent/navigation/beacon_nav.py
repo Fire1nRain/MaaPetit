@@ -19,7 +19,7 @@ import numpy as np
 from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.daily.runtime import RESOURCE, Runtime
 from maapetit.agent.game_keys import Binding
-from maapetit.agent.game_view import scale_bottom_anchored_roi
+from maapetit.agent.game_view import hud_x, scale_bottom_anchored_roi
 from maapetit.agent.jump_vision import has_jump_prompt as _has_jump_prompt
 from maapetit.agent.navigation.controller import ForegroundInput, relative_camera
 from maapetit.agent.task_control import task_time
@@ -337,12 +337,17 @@ def cancel_map_tracking(
     return canceled
 
 
-def _is_sprinting(frame: Frame, *, vertical_scale: float = 1.0) -> bool:
+def _is_sprinting(
+    frame: Frame, *, vertical_scale: float = 1.0, horizontal_scale: float = 1.0,
+) -> bool:
     """检测右下角奔跑按钮的径向暖金光晕，并对比外围背景环带与内部结构对比度防晴天亮金沙滩透底误判。"""
     if frame.ndim != 3 or frame.size == 0:
         return False
     h, w = frame.shape[:2]
-    rx, ry, rw, rh = scale_bottom_anchored_roi(SPRINT_GLOW_ROI, vertical_scale)
+    gx, gy, gw, gh = SPRINT_GLOW_ROI
+    _, ry, _, rh = scale_bottom_anchored_roi((0, gy, 0, gh), vertical_scale)
+    rx = _hud_x(gx, horizontal_scale)
+    rw = max(1, _hud_x(gx + gw, horizontal_scale) - rx)
     if h < ry + rh or w < rx + rw or rw <= 0 or rh <= 0:
         return False
 
@@ -399,31 +404,58 @@ def _is_sprinting(frame: Frame, *, vertical_scale: float = 1.0) -> bool:
     return (inner_gold - outer_gold) >= 0.08 or hi_boost
 
 
-def sprint_button_state(frame: Frame, *, vertical_scale: float = 1.0) -> bool | None:
+SPRINT_BUTTON_ROI = (1202, 640, 44, 55)
+SPRINT_BUTTON_CX = 1223
+
+
+def _hud_x(x: int, horizontal_scale: float) -> int:
+    """Map an edge-anchored 1280x720 x into a horizontally squeezed frame.
+
+    HUD elements keep their distance to the nearest screen edge, so ultrawide pushes
+    them outwards (ref 1202 -> 1222) instead of squeezing them towards the centre.
+    """
+    return hud_x(x, horizontal_scale)
+
+
+def sprint_button_state(
+    frame: Frame, *, vertical_scale: float = 1.0, horizontal_scale: float = 1.0,
+) -> bool | None:
     """确认跑步图标存在后判定金色光晕。图标缺失或被遮挡时返回 None。"""
     if frame.ndim != 3 or frame.shape[2] != 3:
         return None
 
-    rx, ry, rw, rh = scale_bottom_anchored_roi((1202, 640, 44, 55), vertical_scale)
-    if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
+    x, y, w, h = SPRINT_BUTTON_ROI
+    _, ry, _, rh = scale_bottom_anchored_roi((0, y, 0, h), vertical_scale)
+    rx = _hud_x(x, horizontal_scale)
+    # Widen by one pixel on each side: the icon is right-anchored, so a squeezed icon can
+    # straddle the reference right edge.
+    rx0 = max(0, rx - 1)
+    rx1 = min(frame.shape[1], max(rx0 + 1, _hud_x(x + w, horizontal_scale) + 1))
+    ry0 = max(0, ry)
+    ry1 = min(frame.shape[0], ry0 + max(1, rh))
+    if frame.shape[0] < ry1 or frame.shape[1] < rx1:
         return None
 
-    hsv = cv2.cvtColor(frame[ry:ry + rh, rx:rx + rw], cv2.COLOR_BGR2HSV)
+    hsv = cv2.cvtColor(frame[ry0:ry1, rx0:rx1], cv2.COLOR_BGR2HSV)
     hue, saturation, value = cv2.split(hsv)
     cream = (value >= 185) & (saturation <= 75) & (
         (saturation <= 26) | ((hue >= 14) & (hue <= 42))
     )
     _, _, stats, centers = cv2.connectedComponentsWithStats(cream.astype(np.uint8))
+    squeeze = min(1.0, max(0.4, float(horizontal_scale)))
+    expected_x = _hud_x(SPRINT_BUTTON_CX, horizontal_scale)
     expected_y = 720 - 51 * vertical_scale
     for (_, _, width, height, area), (cx, cy) in zip(stats[1:], centers[1:]):
         if (
-            23 <= width <= 39
+            23 * squeeze <= width <= 39 * squeeze
             and 27 * vertical_scale <= height <= 46 * vertical_scale
             and 0.28 * width * height <= area <= 0.65 * width * height
-            and abs(rx + cx - 1223) <= 9
-            and abs(ry + cy - expected_y) <= 7
+            and abs(rx0 + cx - expected_x) <= 9
+            and abs(ry0 + cy - expected_y) <= 7
         ):
-            return _is_sprinting(frame, vertical_scale=vertical_scale)
+            return _is_sprinting(
+                frame, vertical_scale=vertical_scale, horizontal_scale=horizontal_scale
+            )
     return None
 
 

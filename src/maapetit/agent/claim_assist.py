@@ -19,6 +19,12 @@ import cv2
 import numpy as np
 
 from maapetit.agent.daily.runtime import RESOURCE
+from maapetit.agent.game_view import (
+    REFERENCE_VIEWPORT,
+    GameViewport,
+    anchor_roi as _anchor_roi,
+    hud_roi as _hud_roi,
+)
 from maapetit.agent.img_types import Frame
 
 # Calibrated 1280x720 ROIs for 足迹手册 (Loomi Footprints).
@@ -161,8 +167,20 @@ def _get_group_gift_variants(tpl: Frame) -> tuple[_BadgeVariant, ...]:
     return built
 
 
+def _hud_horizontal_scale(runtime: object) -> float:
+    """Horizontal squeeze of the normalized frame the runtime is acting on (1.0 when unknown)."""
+    viewport = getattr(runtime, "frame_viewport", None)
+    if not isinstance(viewport, GameViewport):
+        return 1.0
+    return viewport.horizontal_scale
+
+
 def _encyclopedia_group_gift_roi(frame: Frame) -> tuple[int, int, int, int]:
-    """Return the right-column scan ROI for per-group reward chests & floating jump buttons."""
+    """Return the right-column scan ROI for per-group reward chests & floating jump buttons.
+
+    ROIs are matched on the normalized 1280x720 frame, so the wide capture case that used
+    to need a live-frame right-edge anchor is already covered by `hud_roi()` callers.
+    """
     fh, fw = frame.shape[:2]
     rx, ry, rw, rh = ENCYCLOPEDIA_GROUP_GIFT_ROI
     if fw > 1280:
@@ -170,7 +188,7 @@ def _encyclopedia_group_gift_roi(frame: Frame) -> tuple[int, int, int, int]:
         nw = max(1, min(fw - nx, max(rw, fw - nx - 50)))
         nh = min(rh, max(0, fh - ry))
         return (nx, ry, nw, nh)
-    return _right_anchored_roi(frame, ENCYCLOPEDIA_GROUP_GIFT_ROI)
+    return ENCYCLOPEDIA_GROUP_GIFT_ROI
 
 
 def _get_badge_matcher(
@@ -197,7 +215,7 @@ def _get_badge_matcher(
     cores: list[_BadgeCore] = []
     seen_cores: set[tuple[int, int]] = set()
     # The badge is matched on the normalized 1280x720 frame, where a wide capture leaves
-    # glyphs horizontally squeezed (`horizontal_scale` 0.75 on 21:9, 0.50 on 32:9) and a
+    # glyphs horizontally squeezed (`horizontal_scale` 0.74 on 21:9) and a
     # 16:10 capture leaves them vertically squeezed. Cover the ladder instead of plumbing
     # the live scale through every in-menu call site.
     core_scales = [(sx, sy) for sy in (1.0, 0.86) for sx in (1.0, 0.9, 0.86, 0.78, 0.74)]
@@ -681,6 +699,18 @@ class _ClaimDriver:
     def click(self, x: int, y: int, delay: float) -> bool:
         return bool(self._click(x, y, delay))
 
+    def viewport(self) -> GameViewport:
+        """Geometry of the last capture, or the 16:9 reference when unknown."""
+        return getattr(self.runtime, "frame_viewport", None) or REFERENCE_VIEWPORT
+
+    def click_panel(self, x: int, y: int, delay: float) -> bool:
+        """Click a hard-coded point inside the centred 16:9 panel band."""
+        return self.click(self.viewport().panel_x(x), y, delay)
+
+    def click_hud(self, x: int, y: int, delay: float) -> bool:
+        """Click a hard-coded point anchored to the nearest screen edge."""
+        return self.click(self.viewport().hud_x(x), y, delay)
+
     def click_box(self, box: tuple[int, int, int, int], delay: float) -> bool:
         x, y, w, h = box
         return self.click(x + w // 2, y + h // 2, delay)
@@ -1143,7 +1173,7 @@ def _claim_footprints_current_page(
             else:
                 pt = FOOTPRINTS_JUMP_UP_PT
             last_jump_frame = frame
-            driver.click(pt[0], pt[1], 0.75)
+            driver.click_panel(pt[0], pt[1], 0.75)
             consecutive_jumps += 1
             just_scrolled = False
             scroll_steps = 0
@@ -1269,21 +1299,21 @@ def _frame_animating(prev: Frame | None, curr: Frame) -> bool:
 def _find_encyclopedia_settle_confirm(runtime: ClaimOCRRuntime, frame: Frame | None) -> OCRHitLike | None:
     if frame is None or frame.ndim != 3:
         return None
-    confirm_roi = _right_anchored_roi(frame, ENCYCLOPEDIA_SETTLE_CONFIRM_ROI)
+    confirm_roi = ENCYCLOPEDIA_SETTLE_CONFIRM_ROI
     return runtime.find_text("确认", roi=confirm_roi, frame=frame, exact=True)
 
 
 def _find_encyclopedia_settle_skip(runtime: ClaimOCRRuntime, frame: Frame | None) -> OCRHitLike | None:
     if frame is None or frame.ndim != 3:
         return None
-    skip_roi = _right_anchored_roi(frame, ENCYCLOPEDIA_SETTLE_SKIP_ROI)
+    skip_roi = ENCYCLOPEDIA_SETTLE_SKIP_ROI
     return runtime.find_text(ENCYCLOPEDIA_SETTLE_SKIP_KEYWORDS, roi=skip_roi, frame=frame)
 
 
 def _find_encyclopedia_settle_card(runtime: ClaimOCRRuntime, frame: Frame | None) -> OCRHitLike | None:
     if frame is None or frame.ndim != 3:
         return None
-    card_roi = _center_anchored_roi(frame, ENCYCLOPEDIA_SETTLE_CARD_ROI)
+    card_roi = ENCYCLOPEDIA_SETTLE_CARD_ROI
     return runtime.find_text(ENCYCLOPEDIA_SETTLE_CARD_KEYWORDS, roi=card_roi, frame=frame)
 
 
@@ -1306,8 +1336,8 @@ def _skip_encyclopedia_settle_record(
         if attempt >= 3 and card_hit is not None and "下一个" in card_hit.text:
             driver.click_box(card_hit.box, 0.85)
             return "点击「下一个」"
-        sx, sy = _right_anchored_point(frame, ENCYCLOPEDIA_SETTLE_SKIP_PT)
-        driver.click(sx, sy, 0.85)
+        sx, sy = ENCYCLOPEDIA_SETTLE_SKIP_PT
+        driver.click_hud(sx, sy, 0.85)
         return "点击右上角跳过区域"
 
     # Background mode or callers without key-input support: prefer clicking 「跳过」 directly.
@@ -1319,8 +1349,8 @@ def _skip_encyclopedia_settle_record(
     if card_hit is not None and "下一个" in card_hit.text and attempt >= 2:
         driver.click_box(card_hit.box, 0.85)
         return "点击「下一个」"
-    sx, sy = _right_anchored_point(frame, ENCYCLOPEDIA_SETTLE_SKIP_PT)
-    driver.click(sx, sy, 0.85)
+    sx, sy = ENCYCLOPEDIA_SETTLE_SKIP_PT
+    driver.click_hud(sx, sy, 0.85)
     return "点击右上角跳过区域"
 
 
@@ -1375,7 +1405,7 @@ def _settle_encyclopedia_value_intro(driver: _ClaimDriver, *, max_wait: float = 
             frame = driver.capture()
             continue
 
-        splash_roi = _center_anchored_roi(frame, ENCYCLOPEDIA_SETTLE_TEXT_ROI)
+        splash_roi = ENCYCLOPEDIA_SETTLE_TEXT_ROI
         splash_hit = driver.find_text(
             ENCYCLOPEDIA_SETTLE_KEYWORDS,
             roi=splash_roi,
@@ -1453,8 +1483,8 @@ def _return_to_encyclopedia_main(
                 esc_tried = True
                 if driver.press_key(27, return_delay):
                     continue
-        rx, ry = _right_anchored_point(frame, ENCYCLOPEDIA_RETURN_PT)
-        driver.click(rx, ry, return_delay)
+        rx, ry = ENCYCLOPEDIA_RETURN_PT
+        driver.click_hud(rx, ry, return_delay)
 
 
 def _claim_encyclopedia_collection_value_page(
@@ -1500,7 +1530,7 @@ def _claim_encyclopedia_collection_value_page(
                 or _find_encyclopedia_settle_card(driver.runtime, frame) is not None
                 or driver.find_text(
                     ENCYCLOPEDIA_SETTLE_KEYWORDS,
-                    roi=_center_anchored_roi(frame, ENCYCLOPEDIA_SETTLE_TEXT_ROI),
+                    roi=ENCYCLOPEDIA_SETTLE_TEXT_ROI,
                     frame=frame,
                 )
                 is not None
@@ -1765,7 +1795,7 @@ def _claim_encyclopedia_category_page(
                 expanded_bar_this_tab = True
                 bar_settle_polls_left = 2
                 prev_bar_frame = frame
-                driver.click(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
+                driver.click_panel(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
                 continue
 
         # 2. Content-area gift icons carrying an orange gift badge (covers both far-right per-group
@@ -1820,7 +1850,7 @@ def _claim_encyclopedia_category_page(
                 expanded_bar_this_tab = True
                 bar_settle_polls_left = 2
                 prev_bar_frame = frame
-                driver.click(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
+                driver.click_panel(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
                 continue
             if scroll_steps < ENCYCLOPEDIA_MAX_SCROLL_STEPS and frame_changed(
                 last_scroll_frame, frame, ENCYCLOPEDIA_SCROLL_DIFF_ROI
@@ -1977,40 +2007,6 @@ class HudFootprintsClaimResult:
         return self.claimed_perm + self.claimed_daily
 
 
-def _right_anchored_roi(frame: Frame, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
-    """Anchor a 1280x720 right-edge ROI to the live frame's right edge (supports 16:9 / 16:10 / 21:9)."""
-    fh, fw = frame.shape[:2]
-    rx, ry, rw, rh = roi
-    right_margin = max(0, 1280 - (rx + rw))
-    nx = max(0, fw - right_margin - rw)
-    nw = min(rw, fw - nx)
-    nh = min(rh, max(0, fh - ry))
-    return (nx, ry, nw, nh)
-
-
-def _center_anchored_roi(frame: Frame, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
-    """Keep a centered 1280x720 ROI horizontally centered on ultrawide/narrow frames."""
-    fh, fw = frame.shape[:2]
-    rx, ry, rw, rh = roi
-    if fw == 1280 and fh >= ry + rh:
-        return roi
-    nx = max(0, min(fw - 1, rx + (fw - 1280) // 2))
-    nw = max(1, min(rw, fw - nx))
-    nh = max(1, min(rh, max(1, fh - ry)))
-    return (nx, ry, nw, nh)
-
-
-def _right_anchored_point(frame: Frame, pt: tuple[int, int]) -> tuple[int, int]:
-    """Anchor a 1280x720 right-edge click point to the live frame's right edge."""
-    fh, fw = frame.shape[:2]
-    px, py = pt
-    if fw == 1280:
-        return (px, min(max(0, fh - 1), py))
-    right_margin = max(0, 1280 - px)
-    nx = max(20, min(fw - 1, fw - right_margin))
-    ny = max(0, min(fh - 1, py))
-    return (nx, ny)
-
 
 def find_hud_footprints_badge(
     runtime: ClaimOCRRuntime,
@@ -2035,7 +2031,7 @@ def find_hud_footprints_badge(
     fh, fw = frame.shape[:2]
     if fh < 90 or fw < 420:
         return None
-    badge_roi = _right_anchored_roi(frame, FOOTPRINTS_HUD_BADGE_ROI)
+    badge_roi = FOOTPRINTS_HUD_BADGE_ROI
     badges = find_gift_badges_roi(frame, badge_tpl, badge_roi, threshold=threshold)
     if not badges:
         return None
@@ -2077,7 +2073,7 @@ def _close_footprints_to_main_hud(runtime: _HudClaimRuntime) -> bool:
         header = runtime.find_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, frame=frame)
         if header is None:
             header_streak = 0
-            hud_roi = _right_anchored_roi(frame, FOOTPRINTS_HUD_ENTRY_ROI)
+            hud_roi = _anchor_roi(FOOTPRINTS_HUD_ENTRY_ROI, _hud_horizontal_scale(runtime))
             if runtime.find_text(FOOTPRINTS_HUD_MAIN_KEYWORDS, roi=hud_roi, frame=frame) is not None:
                 return True
         elif not esc_sent:
@@ -2090,8 +2086,12 @@ def _close_footprints_to_main_hud(runtime: _HudClaimRuntime) -> bool:
                 # A missed HUD OCR is not proof that Footprints is still open. Only
                 # retry after two positive title reads, and use X instead of another Esc.
                 close_clicked = True
-                x, y = _right_anchored_point(frame, FOOTPRINTS_HUD_CLOSE_X_FALLBACK)
-                runtime.click(x, y, post_delay=0.7)
+                close_hud = getattr(runtime, "click_hud", None)
+                if callable(close_hud):
+                    close_hud(*FOOTPRINTS_HUD_CLOSE_X_FALLBACK, post_delay=0.7)
+                else:
+                    x = _hud_roi((FOOTPRINTS_HUD_CLOSE_X_FALLBACK[0], 0, 1, 1), _hud_horizontal_scale(runtime))[0]
+                    runtime.click(x, FOOTPRINTS_HUD_CLOSE_X_FALLBACK[1], post_delay=0.7)
                 continue
         runtime.sleep(0.2)
     return False
