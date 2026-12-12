@@ -1330,5 +1330,42 @@ class TestCookingSkipMasksOnUltrawide(unittest.TestCase):
         self.assertEqual((decision.action, decision.kind), ("esc", "skip"))
 
 
+class TestIngredientSlotsOnUltrawide(unittest.TestCase):
+    """Right-column slots are edge-anchored and become squeezed ellipses on 21:9."""
+
+    SCALE = 0.75  # 5120x2160 normalized into 1280x720
+
+    def _make_frame(self, colors: list[tuple[int, int, int]]) -> np.ndarray:
+        from maapetit.agent.game_view import hud_x
+
+        frame = np.full((720, 1280, 3), (120, 130, 140), dtype=np.uint8)
+        cx = hud_x(1206, self.SCALE)
+        outer = (round(36 * self.SCALE), 36)
+        inner = (round(31 * self.SCALE), 31)
+        for idx, color in enumerate(colors):
+            cy = 322 + 93 * idx
+            cv2.ellipse(frame, (cx, cy), outer, 0, 0, 360, (230, 244, 246), -1)
+            cv2.ellipse(frame, (cx, cy), inner, 0, 0, 360, color, -1)
+            cv2.circle(frame, (cx, cy), round(17 * self.SCALE), (190, 110, 40), -1)
+        return frame
+
+    def test_squeezed_edge_slots_are_discovered_and_classified(self) -> None:
+        vision = CookingVision(horizontal_scale_fn=lambda: self.SCALE)
+        normal = tuple(int(c) for c in SLOT_SWATCH_NORMAL_BGR)
+        blue = tuple(int(c) for c in SLOT_SWATCH_BLUE_BGR)
+        purple = tuple(int(c) for c in SLOT_SWATCH_PURPLE_BGR)
+
+        report = vision.inspect_slots(self._make_frame([normal, blue]))
+        self.assertTrue(report.allowed, report.blocked_reason)
+        self.assertEqual([slot.rarity for slot in report.slots], ["normal", "blue"])
+
+        blocked = vision.inspect_slots(self._make_frame([normal, purple]))
+        self.assertFalse(blocked.allowed)
+        self.assertEqual(blocked.blocked_reason, "purple_slot")
+
+        # A 16:9 detector with no squeeze cannot find these edge-anchored ellipses.
+        self.assertEqual(CookingVision().inspect_slots(self._make_frame([normal, blue])).blocked_reason, "no_slots")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -30,7 +30,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from maapetit.agent.game_view import hud_roi, panel_roi, panel_x
+from maapetit.agent.game_view import hud_roi, hud_x, panel_roi, panel_x
 from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.daily.runtime import RESOURCE
 from maapetit.agent.vision import anisotropic_scale
@@ -110,6 +110,38 @@ _SLOT_ANG = np.degrees(np.arctan2(_SLOT_GRID_Y, _SLOT_GRID_X))
 _SLOT_LEFT_ARC = (_SLOT_ANG >= 100.0) | (_SLOT_ANG <= -90.0)
 _SLOT_RIM_MASK = (_SLOT_DIST >= 32.0) & (_SLOT_DIST <= 35.0) & _SLOT_LEFT_ARC
 _SLOT_BG_MASK = (_SLOT_DIST >= 24.0) & (_SLOT_DIST <= 29.0) & _SLOT_LEFT_ARC
+_SLOT_MASK_CACHE: dict[float, tuple[int, MaskBool, MaskBool]] = {}
+
+
+def _slot_masks(horizontal_scale: float) -> tuple[int, MaskBool, MaskBool]:
+    """Return slot patch half-width plus rim/background masks for the current squeeze.
+
+    The ingredient column is edge-anchored, so on ultrawide its circular slots become
+    horizontal ellipses in the normalized frame: x offsets shrink by `horizontal_scale`
+    while y offsets stay at reference scale. The masks are evaluated in reference-pixel
+    space so the original rim/background thresholds remain valid.
+    """
+    scale = min(1.0, max(0.4, float(horizontal_scale)))
+    if scale >= 0.999:
+        return SLOT_PATCH_RADIUS, _SLOT_RIM_MASK, _SLOT_BG_MASK
+    cached = _SLOT_MASK_CACHE.get(scale)
+    if cached is not None:
+        return cached
+    half_width = max(1, int(np.ceil(35.0 * scale)))
+    gy, gx = np.ogrid[
+        -SLOT_PATCH_RADIUS : SLOT_PATCH_RADIUS + 1,
+        -half_width : half_width + 1,
+    ]
+    ref_x = gx.astype(np.float32) / scale
+    ref_y = gy.astype(np.float32)
+    dist = np.hypot(ref_x, ref_y)
+    ang = np.degrees(np.arctan2(ref_y, ref_x))
+    left_arc = (ang >= 100.0) | (ang <= -90.0)
+    rim = (dist >= 32.0) & (dist <= 35.0) & left_arc
+    bg = (dist >= 24.0) & (dist <= 29.0) & left_arc
+    cached = (half_width, rim, bg)
+    _SLOT_MASK_CACHE[scale] = cached
+    return cached
 
 # Thresholds calibrated with >0.32 separation margin against 1,300+ historical non-cooking frames.
 SKIP_ESC_CC_THRESHOLD = 0.78
@@ -798,22 +830,29 @@ class CookingVision:
 
         f = frame.astype(np.float32)
         rad = SLOT_PATCH_RADIUS
+        scale = self.horizontal_scale()
+        half_width, rim_mask, bg_mask = _slot_masks(scale)
+        center_x_candidates = tuple(hud_x(x, scale) for x in SLOT_CENTER_X_CANDIDATES)
+        rim_sample_dx = max(1, round(34 * scale))
         candidates: list[tuple[float, int, int]] = []
         for cy in range(SLOT_SCAN_Y_MIN, SLOT_SCAN_Y_MAX + 1, 2):
             if cy - rad < 0 or cy + rad >= frame.shape[0]:
                 continue
             best_score = 0.0
-            best_cx = SLOT_CENTER_X_CANDIDATES[0]
-            for cx in SLOT_CENTER_X_CANDIDATES:
-                b0, g0, r0 = f[cy, cx - 34]
+            best_cx = center_x_candidates[0]
+            for cx in center_x_candidates:
+                sample_x = cx - rim_sample_dx
+                if sample_x < 0 or cx + half_width >= frame.shape[1]:
+                    continue
+                b0, g0, r0 = f[cy, sample_x]
                 if not (b0 > 195.0 and g0 > 215.0 and r0 > 220.0):
                     continue
-                patch = f[cy - rad : cy + rad + 1, cx - rad : cx + rad + 1]
-                rim_pts = patch[_SLOT_RIM_MASK]
+                patch = f[cy - rad : cy + rad + 1, cx - half_width : cx + half_width + 1]
+                rim_pts = patch[rim_mask]
                 rim_ok = float(((rim_pts[:, 0] > 200.0) & (rim_pts[:, 1] > 220.0) & (rim_pts[:, 2] > 225.0)).mean())
                 if rim_ok < SLOT_RIM_MIN_RATIO:
                     continue
-                inn_pts = patch[_SLOT_BG_MASK]
+                inn_pts = patch[bg_mask]
                 contrast = float(np.linalg.norm(rim_pts.mean(axis=0) - inn_pts.mean(axis=0)))
                 if contrast < SLOT_RIM_MIN_CONTRAST:
                     continue
@@ -833,8 +872,8 @@ class CookingVision:
 
         inspected: list[IngredientSlotInspection] = []
         for cx, cy in picked:
-            patch = f[cy - rad : cy + rad + 1, cx - rad : cx + rad + 1]
-            rarity = self._classify_slot_bg_pixels(patch[_SLOT_BG_MASK])
+            patch = f[cy - rad : cy + rad + 1, cx - half_width : cx + half_width + 1]
+            rarity = self._classify_slot_bg_pixels(patch[bg_mask])
             inspected.append(IngredientSlotInspection(rarity=rarity))
 
         if not inspected:
