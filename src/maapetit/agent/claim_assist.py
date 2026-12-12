@@ -24,8 +24,7 @@ from maapetit.agent.game_view import (
     GameViewport,
     anchor_roi as _anchor_roi,
     hud_roi as _hud_roi,
-    panel_roi as _panel_roi,
-    panel_x as _panel_x,
+    anchor_roi as _anchor_roi,
 )
 from maapetit.agent.img_types import Frame
 
@@ -709,14 +708,14 @@ class _ClaimDriver:
         """Horizontal squeeze of the normalized frame this driver is acting on."""
         return self.viewport().horizontal_scale
 
-    def panel_roi(self, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
-        return _panel_roi(roi, self.horizontal_scale())
+    def anchor_roi(self, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+        return _anchor_roi(roi, self.horizontal_scale())
 
     def hud_roi(self, roi: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
         return _hud_roi(roi, self.horizontal_scale())
 
-    def panel_x(self, x: int) -> int:
-        return _panel_x(x, self.horizontal_scale())
+    def hud_x(self, x: int) -> int:
+        return self.viewport().hud_x(x)
 
     def scaled_dx(self, dx: int) -> int:
         """A reference-pixel horizontal offset measured on a squeezed frame."""
@@ -864,17 +863,17 @@ class CollectionAssistVision:
         if frame is None or frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
             return False
         scale = self.horizontal_scale() if horizontal_scale is None else min(1.0, max(0.4, float(horizontal_scale)))
-        if has_orange_jump_btn(frame, _panel_roi(FOOTPRINTS_JUMP_UP_ROI, scale)) or has_orange_jump_btn(
-            frame, _panel_roi(FOOTPRINTS_JUMP_DOWN_ROI, scale)
+        if has_orange_jump_btn(frame, _anchor_roi(FOOTPRINTS_JUMP_UP_ROI, scale)) or has_orange_jump_btn(
+            frame, _anchor_roi(FOOTPRINTS_JUMP_DOWN_ROI, scale)
         ):
             return True
         all_badges = self.scan_gift_badges(frame) if badges is None else badges
         if not all_badges:
             return False
         return bool(
-            filter_badges_in_roi(all_badges, _panel_roi(FOOTPRINTS_SIDEBAR_ROI, scale))
-            or filter_badges_in_roi(all_badges, _panel_roi(FOOTPRINTS_DAILY_TAB_BADGE_ROI, scale))
-            or filter_badges_in_roi(all_badges, _panel_roi(FOOTPRINTS_DAILY_REWARD_ROI, scale))
+            filter_badges_in_roi(all_badges, _anchor_roi(FOOTPRINTS_SIDEBAR_ROI, scale))
+            or filter_badges_in_roi(all_badges, _anchor_roi(FOOTPRINTS_DAILY_TAB_BADGE_ROI, scale))
+            or filter_badges_in_roi(all_badges, _anchor_roi(FOOTPRINTS_DAILY_REWARD_ROI, scale))
         )
 
     def has_encyclopedia_cue(
@@ -1009,9 +1008,9 @@ def _wait_daily_orbit_badge(
     deadline = driver.now() + max_wait
     prev_frame: Frame | None = None
     quiet_polls = 0
-    reward_roi = driver.panel_roi(FOOTPRINTS_DAILY_REWARD_ROI)
-    tab_roi = driver.panel_roi(FOOTPRINTS_DAILY_TAB_BADGE_ROI)
-    anim_roi = driver.panel_roi(FOOTPRINTS_DAILY_ANIM_ROI)
+    reward_roi = driver.anchor_roi(FOOTPRINTS_DAILY_REWARD_ROI)
+    tab_roi = driver.anchor_roi(FOOTPRINTS_DAILY_TAB_BADGE_ROI)
+    anim_roi = driver.anchor_roi(FOOTPRINTS_DAILY_ANIM_ROI)
     frame = driver.capture()
     while not driver.stopped() and frame is not None:
         badges = find_gift_badges_roi(frame, badge_tpl, reward_roi, threshold=0.78)
@@ -1077,7 +1076,7 @@ def _claim_footprints_daily_orbit(
     if only_if_badged and not on_daily:
         has_tab_badge = bool(
             find_gift_badges_roi(
-                frame, badge_tpl, driver.panel_roi(FOOTPRINTS_DAILY_TAB_BADGE_ROI), threshold=0.78
+                frame, badge_tpl, driver.anchor_roi(FOOTPRINTS_DAILY_TAB_BADGE_ROI), threshold=0.78
             )
         )
         if not has_tab_badge:
@@ -1088,7 +1087,7 @@ def _claim_footprints_daily_orbit(
 
     claimed_daily = 0
     stall_count = 0
-    reward_roi = driver.panel_roi(FOOTPRINTS_DAILY_REWARD_ROI)
+    reward_roi = driver.anchor_roi(FOOTPRINTS_DAILY_REWARD_ROI)
     for round_idx in range(15):
         if driver.stopped():
             break
@@ -1100,7 +1099,7 @@ def _claim_footprints_daily_orbit(
         # Reward bubble sits centered to the lower-left of its top-right gift badge
         # (calibrated on 1280x720: badge=(1145, 484), bubble center~(1101, 520)).
         # `bx` is already a squeezed-frame coordinate, so its offset must be squeezed too.
-        driver.click(max(driver.panel_x(860), bx - driver.scaled_dx(44)), min(680, by + 36), 0.8)
+        driver.click(max(driver.hud_x(860), bx - driver.scaled_dx(44)), min(680, by + 36), 0.8)
         dismissed = _dismiss_reward_popup(driver, FOOTPRINTS_HEADER_KEYWORDS, FOOTPRINTS_HEADER_ROI)
         after_frame = driver.capture()
         if after_frame is None:
@@ -1170,10 +1169,10 @@ def _claim_footprints_current_page(
     last_jump_frame: Frame | None = None
     last_scroll_frame: Frame | None = None
     tried_badges: list[tuple[int, int]] = []
-    jump_up_roi = driver.panel_roi(FOOTPRINTS_JUMP_UP_ROI)
-    jump_down_roi = driver.panel_roi(FOOTPRINTS_JUMP_DOWN_ROI)
-    cards_roi = driver.panel_roi(FOOTPRINTS_CARDS_ROI)
-    sidebar_roi = driver.panel_roi(FOOTPRINTS_SIDEBAR_ROI)
+    jump_up_roi = driver.anchor_roi(FOOTPRINTS_JUMP_UP_ROI)
+    jump_down_roi = driver.anchor_roi(FOOTPRINTS_JUMP_DOWN_ROI)
+    cards_roi = driver.anchor_roi(FOOTPRINTS_CARDS_ROI)
+    sidebar_roi = driver.anchor_roi(FOOTPRINTS_SIDEBAR_ROI)
 
     for _ in range(max_rounds):
         if driver.stopped():
@@ -1217,7 +1216,7 @@ def _claim_footprints_current_page(
             else:
                 pt = FOOTPRINTS_JUMP_UP_PT
             last_jump_frame = frame
-            driver.click_panel(pt[0], pt[1], 0.75)
+            driver.click_hud(pt[0], pt[1], 0.75)
             consecutive_jumps += 1
             just_scrolled = False
             scroll_steps = 0
@@ -1226,7 +1225,7 @@ def _claim_footprints_current_page(
 
         badges = find_gift_badges_roi(
             frame, badge_tpl, sidebar_roi, threshold=0.78,
-            prioritize_sub_x=driver.panel_x(102),
+            prioritize_sub_x=driver.hud_x(102),
         )
         if not badges and not (has_up or has_down):
             break
@@ -1254,7 +1253,7 @@ def _claim_footprints_current_page(
         just_scrolled = False
         last_jump_frame = None
         last_scroll_frame = None
-        driver.click(max(driver.panel_x(30), bx - driver.scaled_dx(32)), min(690, by + 20), 0.75)
+        driver.click(max(driver.hud_x(30), bx - driver.scaled_dx(32)), min(690, by + 20), 0.75)
 
     if not driver.stopped():
         claimed_daily += _claim_footprints_daily_orbit(driver, badge_tpl, only_if_badged=resident_mode)

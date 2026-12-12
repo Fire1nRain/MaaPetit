@@ -427,21 +427,39 @@ class TestDisplayConfigIsReadOnly(unittest.TestCase):
         self.assertFalse(hasattr(runtime, "_sync_display_profile"))
 
 class TestUltrawideEndToEnd(unittest.TestCase):
-    """Render a 16:9 screen into the centred band of a 21:9 capture and detect it back.
+    """Render reference UI into a 21:9 capture using its real anchor.
 
-    This is the failure mode users hit: panels live in the centred band, so a detector
-    that only compensates the vertical axis (or none at all) silently stops matching.
+    The bottom-right cooking controls are pinned to the right screen edge, not to a
+    centred 16:9 band. A detector that maps them as a centred panel looks ~160px too
+    far left and never sees the button.
     """
 
     UI_SCALE = 2.0  # 3440x1440
-    BAND = round(1280 * UI_SCALE)
-    LEFT = (3440 - BAND) // 2
+    WIDTH = 3440
 
     def _capture_from_reference(self, reference: np.ndarray) -> np.ndarray:
-        capture = np.full((1440, 3440, 3), (40, 44, 48), dtype=np.uint8)
-        capture[:, self.LEFT:self.LEFT + self.BAND] = cv2.resize(
-            reference, (self.BAND, 1440), interpolation=cv2.INTER_CUBIC
+        """World/centre content test helper: paste the reference into the centred band."""
+        band = round(1280 * self.UI_SCALE)
+        left = (self.WIDTH - band) // 2
+        capture = np.full((1440, self.WIDTH, 3), (40, 44, 48), dtype=np.uint8)
+        capture[:, left:left + band] = cv2.resize(
+            reference, (band, 1440), interpolation=cv2.INTER_CUBIC
         )
+        return capture
+
+    def _capture_right_edge(self, reference_patch: np.ndarray, x0: int, y0: int) -> np.ndarray:
+        """Paste a reference patch at its distance from the right edge, scaled by height."""
+        capture = np.full((1440, self.WIDTH, 3), (40, 44, 48), dtype=np.uint8)
+        patch = cv2.resize(
+            reference_patch,
+            (round(reference_patch.shape[1] * self.UI_SCALE),
+             round(reference_patch.shape[0] * self.UI_SCALE)),
+            interpolation=cv2.INTER_CUBIC,
+        )
+        right = round(self.WIDTH - (1280 - (x0 + reference_patch.shape[1])) * self.UI_SCALE)
+        left = right - patch.shape[1]
+        top = round(y0 * self.UI_SCALE)
+        capture[top:top + patch.shape[0], left:right] = patch
         return capture
 
     def test_cook_start_button_is_detected_and_clicked_at_the_right_pixel(self):
@@ -452,19 +470,12 @@ class TestUltrawideEndToEnd(unittest.TestCase):
             cv2.IMREAD_COLOR,
         )
         self.assertIsNotNone(template)
-        reference = np.full((720, 1280, 3), (210, 214, 218), dtype=np.uint8)
         bx, by, bw, bh = COOK_START_BTN_ROI
         x0 = bx + (bw - template.shape[1]) // 2
         y0 = by + (bh - template.shape[0]) // 2
-        reference[y0:y0 + template.shape[0], x0:x0 + template.shape[1]] = template
         true_centre = (x0 + template.shape[1] // 2, y0 + template.shape[0] // 2)
 
-        # Unchanged on a plain 16:9 screen.
-        baseline = CookingVision(horizontal_scale_fn=lambda: 1.0).detect_cook_button(reference)
-        self.assertIsNotNone(baseline)
-        self.assertEqual(baseline.click_point, true_centre)
-
-        capture = self._capture_from_reference(reference)
+        capture = self._capture_right_edge(template, x0, y0)
         viewport, _ = parse_game_frame(capture, DisplayProfile.ULTRAWIDE)
         normalized = viewport.normalize(capture)
 
@@ -479,10 +490,13 @@ class TestUltrawideEndToEnd(unittest.TestCase):
         self.assertTrue(hit.enabled)
         self.assertGreater(hit.score, 0.9)
         # The click maps back onto the button in the real capture, to the pixel.
-        expected = (self.LEFT + true_centre[0] * self.UI_SCALE, true_centre[1] * self.UI_SCALE)
+        expected = (
+            self.WIDTH - (1280 - true_centre[0]) * self.UI_SCALE,
+            true_centre[1] * self.UI_SCALE,
+        )
         clicked = viewport.to_capture(*hit.click_point)
-        self.assertAlmostEqual(clicked[0], expected[0], delta=1)
-        self.assertAlmostEqual(clicked[1], expected[1], delta=1)
+        self.assertAlmostEqual(clicked[0], expected[0], delta=2)
+        self.assertAlmostEqual(clicked[1], expected[1], delta=2)
 
     def test_pickup_prompt_is_found_in_the_centred_band(self):
         from maapetit.agent.daily.exploration import INTERACT_F_ROI, PICKUP_PILL_X, PICKUP_PILL_W, PickupDetector

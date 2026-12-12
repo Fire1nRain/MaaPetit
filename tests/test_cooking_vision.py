@@ -1298,6 +1298,37 @@ class TestCookingSkipMasksOnUltrawide(unittest.TestCase):
         # A detector that ignores the squeeze cannot match either element.
         self.assertIsNone(CookingVision().detect_skip(frame))
 
+    def test_menu_gate_arms_from_right_edge_button_then_allows_esc(self):
+        """Assist cooking never reached ESC because the bottom-right button was mapped as centred."""
+        from maapetit.agent.game_view import hud_x
+        from maapetit.agent.vision import anisotropic_scale
+
+        vision = CookingVision(horizontal_scale_fn=lambda: self.SCALE)
+        template = cv2.imdecode(
+            np.fromfile(
+                str(ROOT / "resource" / "image" / "exploration" / "cook_start_btn.png"),
+                dtype=np.uint8,
+            ),
+            cv2.IMREAD_COLOR,
+        )
+        cook_frame = np.full((720, 1280, 3), (210, 214, 218), dtype=np.uint8)
+        squeezed = anisotropic_scale(template, scale_x=self.SCALE)
+        cook_frame[658 : 658 + squeezed.shape[0], hud_x(1058, self.SCALE) : hud_x(1058, self.SCALE) + squeezed.shape[1]] = squeezed
+        self.assertIsNotNone(vision.detect_cook_button(cook_frame))
+
+        tpl_dir = ROOT / "resource" / "image" / "exploration"
+        esc = cv2.imdecode(np.fromfile(str(tpl_dir / "cook_skip_esc.png"), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+        icon = cv2.imdecode(np.fromfile(str(tpl_dir / "cook_skip_icon.png"), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+        skip_frame = np.full((720, 1280, 3), (45, 130, 65), dtype=np.uint8)
+        _paste_rgba(skip_frame, anisotropic_scale(esc, scale_x=self.SCALE), hud_x(1127, self.SCALE), 31)
+        _paste_rgba(skip_frame, anisotropic_scale(icon, scale_x=self.SCALE), hud_x(1229, self.SCALE), 30)
+
+        ctrl = CookingSkipController(vision, require_menu_gate=True)
+        armed = ctrl.step(cook_frame, 1.0)
+        self.assertEqual(armed.kind, "cook_menu")
+        decision = ctrl.step(skip_frame, 1.2)
+        self.assertEqual((decision.action, decision.kind), ("esc", "skip"))
+
 
 if __name__ == "__main__":
     unittest.main()

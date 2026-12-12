@@ -605,7 +605,9 @@ class CookingVision:
             or frame.ndim != 3
         ):
             return None
-        rx, ry, rw, rh = self.panel_roi(COOK_START_BTN_ROI)
+        # The bottom-right cook controls keep their distance to the right screen edge;
+        # treating them as a centred panel pushes the ROI ~160px left on 21:9.
+        rx, ry, rw, rh = self.hud_roi(COOK_START_BTN_ROI)
         if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
             return None
 
@@ -680,7 +682,7 @@ class CookingVision:
         """Detect bottom-right `? 探索菜肴` button on unmastered recipe exploration screens."""
         if self._explore_btn_gray is None or frame.ndim != 3:
             return None
-        rx, ry, rw, rh = self.panel_roi(COOK_START_BTN_ROI)
+        rx, ry, rw, rh = self.hud_roi(COOK_START_BTN_ROI)
         if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
             return None
 

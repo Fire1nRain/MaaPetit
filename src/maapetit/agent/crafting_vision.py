@@ -27,7 +27,7 @@ import numpy as np
 from maapetit.agent.img_types import Frame
 from maapetit.agent.cooking_vision import CookingVision
 from maapetit.agent.daily.runtime import RESOURCE
-from maapetit.agent.game_view import panel_roi
+from maapetit.agent.game_view import hud_roi, panel_roi
 from maapetit.agent.vision import anisotropic_scale
 
 
@@ -218,7 +218,7 @@ class CraftingVision:
         """Detect bottom-right `确认制作` button on the crafting detail screen."""
         if self._confirm_gray is None or frame.ndim != 3:
             return None
-        rx, ry, rw, rh = panel_roi(CONFIRM_BTN_ROI, self.horizontal_scale())
+        rx, ry, rw, rh = hud_roi(CONFIRM_BTN_ROI, self.horizontal_scale())
         if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
             return None
         confirm_gray = self._scaled(self._confirm_gray)
@@ -263,7 +263,7 @@ class CraftingVision:
         if complete is None or frame.ndim != 3:
             return None
         scale = self.horizontal_scale()
-        tx, ty, tw_roi, th_roi = panel_roi(DONE_TITLE_ROI, scale)
+        tx, ty, tw_roi, th_roi = hud_roi(DONE_TITLE_ROI, scale)
         cx, cy, cw_roi, ch_roi = panel_roi(CONTINUE_BTN_ROI, scale)
         if (
             frame.shape[0] < max(ty + th_roi, cy + ch_roi)

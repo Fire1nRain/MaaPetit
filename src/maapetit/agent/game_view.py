@@ -22,12 +22,13 @@ Anchor model on ultrawide
 horizontally compressed by `horizontal_scale` (0.744 for 21:9). Two different layouts
 live inside that squeezed frame:
 
-* **Panels** (phone, mail, cooking dialogs, menus, interaction prompts) are laid out
+* **Centred panels** (dish detail card, dialogs and confirmation modals) are laid out
   inside a centred 16:9 band. In the squeezed frame they land at `panel_x(x)`, which
   pulls them *towards the centre* (ref 830 -> 781, ref 326 -> 406).
-* **HUD** (top-right buttons, close buttons, the sprint icon) keeps its distance to the
-  nearest screen edge, so it lands at `hud_x(x)`, which pushes it *towards the edge*
-  (ref 1202 -> 1222, ref 1222 -> 1237).
+* **Edge-anchored UI** (the left recipe grid, bottom-right cook button, right-side
+  ingredient slots, top-right buttons, close icons, the sprint icon) keeps its distance
+  to the nearest screen edge. It lands at `hud_x(x)` on both sides, which pushes it
+  *towards the edge* (ref 1202 -> 1222; ref 24 -> 18 on 21:9).
 * **World** content (3D scene, fishing water, beacons) fills the whole screen and is a
   plain anisotropic squeeze, so reference coordinates are unchanged.
 
@@ -257,8 +258,8 @@ def _clamp_scale(horizontal_scale: float) -> float:
 def panel_x(x: int, horizontal_scale: float = 1.0) -> int:
     """Map a centred-panel reference x into a horizontally squeezed frame.
 
-    Panels are laid out inside the centred 16:9 band, so ultrawide pulls them *towards*
-    the centre (ref 830 -> 781, ref 326 -> 406) instead of stretching them outwards.
+    Centred modals/cards are laid out inside the 16:9 band, so ultrawide pulls them
+    *towards* the centre (ref 830 -> 781). Edge-anchored controls must use `hud_x`.
     """
     scale = _clamp_scale(horizontal_scale)
     if scale >= 0.999:
