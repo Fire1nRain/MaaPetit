@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -15,10 +16,12 @@ from maapetit.agent import fishing_vision as fv_mod
 from maapetit.agent.game_view import (
     DisplayProfile,
     GameFrameSizeError,
+    parse_game_frame,
     require_game_frame,
     scale_bottom_anchored_roi,
 )
 from maapetit.agent.jump_vision import has_jump_prompt
+from maapetit.agent.vision import anisotropic_scale, prepared_template
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -175,6 +178,89 @@ class TestDisplayProfiles(unittest.TestCase):
             self.assertEqual(hit.kind, expected_kind)
             if expected_kind == "waiting":
                 self.assertIsNone(detector.detect(norm_16x10, include_waiting=False))
+
+    def test_ultrawide_viewport_reports_horizontal_squeeze_only(self):
+        self.assertIn("Ultrawide", [case["name"] for case in self.option["cases"]])
+        for size, expected in (
+            ((3440, 1440), 1280 / 3440 * 1440 / 720),
+            ((2560, 1080), 1280 / 2560 * 1080 / 720),
+            ((3840, 1080), 0.5),
+        ):
+            viewport = require_game_frame(
+                np.full((size[1], size[0], 3), 60, dtype=np.uint8), DisplayProfile.ULTRAWIDE,
+            )
+            self.assertAlmostEqual(viewport.horizontal_scale, expected, places=3)
+            self.assertAlmostEqual(viewport.vertical_scale, 1.0, places=6)
+            self.assertTrue(viewport.is_ultrawide)
+
+    def test_ultrawide_normalizes_and_keeps_edge_and_center_clicks(self):
+        capture = np.full((1440, 3440, 3), 60, dtype=np.uint8)
+        runtime = Runtime(self.make_context(capture, profile=DisplayProfile.ULTRAWIDE))
+        self.assertEqual(runtime.capture().shape, (720, 1280, 3))
+        self.assertAlmostEqual(runtime.capture_horizontal_scale, 1280 / 3440 * 1440 / 720, places=3)
+        # Left edge, center and right edge all map onto the full ultrawide frame.
+        runtime.click(4, 360, post_delay=0)
+        runtime.click(640, 360, post_delay=0)
+        runtime.click(1275, 360, post_delay=0)
+        clicks = [call.args for call in runtime.controller.post_click.call_args_list]
+        self.assertEqual(clicks[0], (11, 720))
+        self.assertEqual(clicks[1], (1720, 720))
+        self.assertEqual(clicks[2], (3427, 720))
+
+    def test_ultrawide_round_trips_reference_coordinates(self):
+        viewport = require_game_frame(
+            np.full((1440, 3440, 3), 60, dtype=np.uint8), DisplayProfile.ULTRAWIDE,
+        )
+        for point in ((0, 0), (640, 360), (1279, 719), (1150, 24)):
+            self.assertEqual(viewport.to_reference(*viewport.to_capture(*point)), point)
+
+    def test_pillarboxed_16x9_inside_wide_window_is_cropped(self):
+        capture = np.zeros((1440, 3440, 3), dtype=np.uint8)
+        capture[:, 440:3000] = 60
+        for profile in (DisplayProfile.WINDOWED, DisplayProfile.ULTRAWIDE):
+            viewport, content = parse_game_frame(capture, profile)
+            self.assertEqual(viewport.content_size, (2560, 1440))
+            self.assertEqual(viewport.left, 440)
+            self.assertAlmostEqual(viewport.horizontal_scale, 1.0, places=6)
+            self.assertEqual(content.shape[1], 2560)
+
+    def test_one_sided_dark_region_is_scene_content_not_pillarbox(self):
+        capture = np.full((1440, 3440, 3), 60, dtype=np.uint8)
+        capture[:, :600] = 0
+        viewport, _ = parse_game_frame(capture, DisplayProfile.ULTRAWIDE)
+        self.assertEqual(viewport.left, 0)
+        self.assertEqual(viewport.content_size, (3440, 1440))
+
+    def test_ultrawide_is_rejected_with_a_profile_hint_under_windowed(self):
+        with self.assertRaisesRegex(GameFrameSizeError, "超宽屏"):
+            require_game_frame(np.full((1440, 3440, 3), 60, dtype=np.uint8), DisplayProfile.WINDOWED)
+
+    def test_anisotropic_scale_squeezes_only_width(self):
+        image = np.zeros((40, 60, 3), dtype=np.uint8)
+        squashed = anisotropic_scale(image, 1.0, 0.7442)
+        self.assertEqual(squashed.shape[:2], (40, round(60 * 0.7442)))
+        self.assertIs(anisotropic_scale(image), image)
+
+    def test_template_scale_x_recovers_horizontally_squashed_glyph(self):
+        glyph = np.zeros((40, 60, 3), dtype=np.uint8)
+        glyph[:, :] = (30, 30, 30)
+        cv2.rectangle(glyph, (4, 4), (55, 35), (240, 240, 240), -1)
+        cv2.circle(glyph, (30, 20), 9, (30, 30, 30), -1)
+        squashed = cv2.resize(glyph, (round(60 * 0.7442), 40), interpolation=cv2.INTER_AREA)
+        frame = np.full((720, 1280, 3), 20, dtype=np.uint8)
+        frame[300:340, 1100:1100 + squashed.shape[1]] = squashed
+        crop = frame[290:350, 1090:1160]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "glyph.png"
+            self.assertTrue(cv2.imwrite(str(path), glyph))
+            exact = prepared_template(path).image
+            shrunk = prepared_template(path, scale_x=0.7442).image
+            self.assertEqual(shrunk.shape[1], round(60 * 0.7442))
+            score_exact = float(cv2.matchTemplate(crop, exact, cv2.TM_CCOEFF_NORMED).max())
+            score_shrunk = float(cv2.matchTemplate(crop, shrunk, cv2.TM_CCOEFF_NORMED).max())
+        self.assertGreater(score_shrunk, 0.9)
+        self.assertGreater(score_shrunk, score_exact + 0.05)
 
     def test_recognize_catch_info_scales_dialogue_roi_only_for_non_unit_vertical_scale(self):
         seen_rois: list[tuple[int, int, int, int]] = []

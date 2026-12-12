@@ -5,6 +5,8 @@ import re
 import time as _wall_time
 from typing import Iterable, Sequence
 
+import cv2
+
 from maa.define import OCRResult, RecognitionDetail, Rect
 
 from maapetit.agent.diagnostics import FailureEvidence
@@ -40,6 +42,36 @@ def _normalize_box(box: Rect | Sequence[int] | None) -> tuple[int, int, int, int
     if isinstance(box, (list, tuple)) and len(box) == 4:
         return (int(box[0]), int(box[1]), int(box[2]), int(box[3]))
     return None
+
+
+def _desquash_ocr_input(
+    image: Frame, roi: Sequence[int], horizontal_scale: float,
+) -> tuple[Frame, list[int], float]:
+    """Undo the ultrawide horizontal squeeze before OCR.
+
+    `GameViewport.normalize` squeezes the full ultrawide width into 1280, which leaves UI
+    glyphs `horizontal_scale` (< 1) narrower than their 16:9 proportions. PaddleOCR loses
+    accuracy on 25% horizontally compressed Chinese text, so the frame is stretched back
+    to its natural proportions for recognition only. Returns the image to recognize, the
+    ROI expressed in that image, and the factor mapping result boxes back to 1280x720.
+    """
+    if horizontal_scale >= 0.999 or image is None or image.size == 0:
+        return image, [int(v) for v in roi], 1.0
+    factor = 1.0 / horizontal_scale
+    height, width = image.shape[:2]
+    target_w = max(1, int(round(width * factor)))
+    expanded = cv2.resize(image, (target_w, height), interpolation=cv2.INTER_LINEAR)
+    x, y, w, h = (int(v) for v in roi)
+    x0 = max(0, min(target_w - 1, int(round(x * factor))))
+    w0 = max(1, min(target_w - x0, int(round(w * factor))))
+    y0 = max(0, min(height - 1, y))
+    h0 = max(1, min(height - y0, h))
+    return expanded, [x0, y0, w0, h0], horizontal_scale
+
+
+def _rescale_box(box: tuple[int, int, int, int], factor: float) -> tuple[int, int, int, int]:
+    x, y, w, h = box
+    return (int(round(x * factor)), y, max(1, int(round(w * factor))), h)
 
 
 def _extract_ocr_hits(detail: RecognitionDetail | None) -> list[OCRHit]:
@@ -183,6 +215,10 @@ class Runtime:
     @property
     def capture_vertical_scale(self) -> float:
         return self.frame_viewport.vertical_scale if self.frame_viewport is not None else 1.0
+
+    @property
+    def capture_horizontal_scale(self) -> float:
+        return self.frame_viewport.horizontal_scale if self.frame_viewport is not None else 1.0
 
     def _input_viewport(self) -> GameViewport:
         if self.display_profile == DisplayProfile.WINDOWED:
@@ -398,16 +434,20 @@ class Runtime:
         frame: Frame | None = None,
     ) -> list[OCRHit]:
         image = self.capture() if frame is None else frame
+        image, ocr_roi, scale_back = _desquash_ocr_input(image, roi, self.capture_horizontal_scale)
         override = {
             "MaaPetit_Daily_OCR": {
-                "roi": [int(v) for v in roi],
+                "roi": ocr_roi,
                 "expected": [".*"],
             }
         }
         t0 = _wall_time.perf_counter()
         detail = self.context.run_recognition("MaaPetit_Daily_OCR", image, override)
         record_perf_sample("ocr", (_wall_time.perf_counter() - t0) * 1000.0)
-        return _extract_ocr_hits(detail)
+        hits = _extract_ocr_hits(detail)
+        if scale_back != 1.0:
+            hits = [OCRHit(h.text, _rescale_box(h.box, scale_back), h.score) for h in hits]
+        return hits
 
     def find_text(
         self,
@@ -498,6 +538,7 @@ class Runtime:
                     "roi": [int(v) for v in roi],
                     "template": existing,
                     "threshold": threshold,
+                    "scale_x": round(self.capture_horizontal_scale, 4),
                 }
             }
         }

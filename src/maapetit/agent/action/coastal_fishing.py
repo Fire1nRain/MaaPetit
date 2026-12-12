@@ -3066,10 +3066,16 @@ class CoastalFishingAction(CustomAction):
 
     def run(self, context, argv):
         runtime = Runtime(context)
-        fishing_vision = FishingVision(fullscreen=runtime.display_profile == DisplayProfile.FULLSCREEN)
+        fishing_vision = FishingVision(
+            fullscreen=runtime.display_profile == DisplayProfile.FULLSCREEN,
+            horizontal_scale_fn=lambda: runtime.capture_horizontal_scale,
+        )
         coastal_vision = CoastalVision()
         adaptive_tracker = CoastalAdaptiveTracker()
-        detector = DialogueDetector(vertical_scale_fn=lambda: runtime.capture_vertical_scale)
+        detector = DialogueDetector(
+            vertical_scale_fn=lambda: runtime.capture_vertical_scale,
+            horizontal_scale_fn=lambda: runtime.capture_horizontal_scale,
+        )
         food_vision = FoodVision()
         sampler = CoastalSampleCollector(controller=runtime.controller)
         adapter = runtime._foreground_input()

@@ -196,7 +196,13 @@ def _get_badge_matcher(
     ch, cw = core.shape[:2]
     cores: list[_BadgeCore] = []
     seen_cores: set[tuple[int, int]] = set()
-    for sx, sy in ((1.0, 1.0), (1.0, 0.86), (0.86, 0.78)):
+    # The badge is matched on the normalized 1280x720 frame, where a wide capture leaves
+    # glyphs horizontally squeezed (`horizontal_scale` 0.75 on 21:9, 0.50 on 32:9) and a
+    # 16:10 capture leaves them vertically squeezed. Cover the ladder instead of plumbing
+    # the live scale through every in-menu call site.
+    core_scales = [(sx, sy) for sy in (1.0, 0.86) for sx in (1.0, 0.9, 0.86, 0.78, 0.74)]
+    core_scales.append((0.86, 0.78))
+    for sx, sy in core_scales:
         ncw = max(8, int(round(cw * sx)))
         nch = max(8, int(round(ch * sy)))
         if (ncw, nch) not in seen_cores:
@@ -210,20 +216,22 @@ def _get_badge_matcher(
     base_mask = (((xx - cx) ** 2 + (yy - cy) ** 2) <= radius**2).astype(np.uint8) * 255
     variants: list[_BadgeVariant] = []
     seen_variants: set[tuple[int, int]] = set()
+    h_aspects = (1.0, 0.9, 0.86, 0.78, 0.74)
     for base_scale in (0.85, 0.92, 1.00, 1.10):
         for v_aspect in (1.0, 0.9):
-            nw = max(12, int(round(tw * base_scale)))
-            nh = max(12, int(round(th * base_scale * v_aspect)))
-            if (nw, nh) in seen_variants:
-                continue
-            seen_variants.add((nw, nh))
-            interp = cv2.INTER_AREA if (nw <= tw and nh <= th) else cv2.INTER_LINEAR
-            t_s = tpl if (nw, nh) == (tw, th) else cv2.resize(tpl, (nw, nh), interpolation=interp)
-            m_s = base_mask if (nw, nh) == (tw, th) else cv2.resize(base_mask, (nw, nh), interpolation=cv2.INTER_NEAREST)
-            m_bool = m_s > 0
-            m_count = max(1, int(np.count_nonzero(m_bool)))
-            m3 = cv2.merge([m_s, m_s, m_s])
-            variants.append((nw, nh, np.ascontiguousarray(t_s), np.ascontiguousarray(m3), m_bool, m_count))
+            for h_aspect in h_aspects:
+                nw = max(12, int(round(tw * base_scale * h_aspect)))
+                nh = max(12, int(round(th * base_scale * v_aspect)))
+                if (nw, nh) in seen_variants:
+                    continue
+                seen_variants.add((nw, nh))
+                interp = cv2.INTER_AREA if (nw <= tw and nh <= th) else cv2.INTER_LINEAR
+                t_s = tpl if (nw, nh) == (tw, th) else cv2.resize(tpl, (nw, nh), interpolation=interp)
+                m_s = base_mask if (nw, nh) == (tw, th) else cv2.resize(base_mask, (nw, nh), interpolation=cv2.INTER_NEAREST)
+                m_bool = m_s > 0
+                m_count = max(1, int(np.count_nonzero(m_bool)))
+                m3 = cv2.merge([m_s, m_s, m_s])
+                variants.append((nw, nh, np.ascontiguousarray(t_s), np.ascontiguousarray(m3), m_bool, m_count))
 
     built = (tuple(cores), tuple(variants))
     if len(_BADGE_MATCHER_CACHE) >= 8:

@@ -29,7 +29,12 @@ from maapetit.agent.img_types import F32Array, Frame, I16Array, MaskBool
 from maapetit.agent.client_config import node_action_params
 from maapetit.agent.daily.runtime import OCRHit, RESOURCE, Runtime
 from maapetit.agent.game_keys import Binding
-from maapetit.agent.game_view import DisplayProfile, GameFrameSizeError, require_game_frame, scale_bottom_anchored_roi
+from maapetit.agent.game_view import (
+    DisplayProfile,
+    GameFrameSizeError,
+    require_game_frame,
+    scale_bottom_anchored_roi,
+)
 from maapetit.agent.mouse_guard import has_unmodified_key_down, is_any_key_down
 from maapetit.agent.navigation.beacon_nav import VK_LSHIFT, sprint_button_state
 from maapetit.agent.navigation.controller import ForegroundInput, scroll_controller, swipe_controller
@@ -599,16 +604,18 @@ class DialogueDetector:
         image_root: Path = RESOURCE / "image" / "dialogue",
         *,
         vertical_scale_fn: Callable[[], float] | None = None,
+        horizontal_scale_fn: Callable[[], float] | None = None,
     ):
         self._image_root = image_root
         self._vertical_scale_fn = vertical_scale_fn
+        self._horizontal_scale_fn = horizontal_scale_fn
         self._quote_template: tuple[str, Frame, Frame] | None = None
         self._arrow_templates: list[tuple[str, Frame, Frame]] = []
         self._dots_templates: list[tuple[str, Frame, Frame]] = []
         self._interact_f_template: Frame | None = None
         self._scaled_interact_f: dict[float, Frame] = {}
         self._scaled_templates: dict[
-            float,
+            tuple[float, float],
             tuple[
                 tuple[str, Frame, Frame] | None,
                 list[tuple[str, Frame, Frame]],
@@ -654,24 +661,34 @@ class DialogueDetector:
         v = max(0.5, min(1.5, float(vertical_scale)))
         return 1.0 if abs(v - 1.0) < 1e-4 else round(v, 4)
 
+    def _resolve_horizontal_scale(self) -> float:
+        scale_fn = self._horizontal_scale_fn
+        try:
+            value = float(scale_fn()) if scale_fn is not None else 1.0
+        except Exception:
+            return 1.0
+        return value if 0.2 <= value <= 1.0 else 1.0
+
     @staticmethod
     def _scale_template_vertical(
         item: tuple[str, Frame, Frame],
         vertical_scale: float,
+        horizontal_scale: float = 1.0,
     ) -> tuple[str, Frame, Frame]:
         name, bgr, alpha = item
-        if abs(vertical_scale - 1.0) < 1e-6:
+        if abs(vertical_scale - 1.0) < 1e-6 and abs(horizontal_scale - 1.0) < 1e-6:
             return item
         th, tw = bgr.shape[:2]
         sh = max(2, int(round(th * vertical_scale)))
-        if sh == th:
+        sw = max(2, int(round(tw * horizontal_scale)))
+        if sh == th and sw == tw:
             return item
-        interp = cv2.INTER_AREA if sh < th else cv2.INTER_LINEAR
-        # Premultiply BGR by alpha before vertical resizing so unmasked transparent border
+        interp = cv2.INTER_AREA if (sh < th or sw < tw) else cv2.INTER_LINEAR
+        # Premultiply BGR by alpha before resizing so unmasked transparent border
         # pixels cannot bleed into edge weights of subtle watermarks like `bubble_quote.png`.
         af = (alpha.astype(np.float32) / 255.0)[:, :, None]
-        premul = cv2.resize(bgr.astype(np.float32) * af, (tw, sh), interpolation=interp)
-        ra_f = cv2.resize(af[:, :, 0], (tw, sh), interpolation=interp)
+        premul = cv2.resize(bgr.astype(np.float32) * af, (sw, sh), interpolation=interp)
+        ra_f = cv2.resize(af[:, :, 0], (sw, sh), interpolation=interp)
         safe_a = np.where(ra_f > 1e-4, ra_f, 1.0)[:, :, None]
         sbgr = np.clip(np.round(premul / safe_a), 0, 255).astype(np.uint8)
         salpha = np.where(ra_f >= 0.75, 255, 0).astype(np.uint8)
@@ -687,23 +704,31 @@ class DialogueDetector:
         list[tuple[str, Frame, Frame]],
         list[tuple[str, Frame, Frame]],
     ]:
-        if abs(vertical_scale - 1.0) < 1e-6:
+        horizontal_scale = self._resolve_horizontal_scale()
+        if abs(vertical_scale - 1.0) < 1e-6 and abs(horizontal_scale - 1.0) < 1e-6:
             return (self._quote_template, self._arrow_templates, self._dots_templates)
+        key = (vertical_scale, round(horizontal_scale, 4))
         cache = self._scaled_templates
-        cached = cache.get(vertical_scale)
+        cached = cache.get(key)
         if cached is not None:
             return cached
         quote = (
-            self._scale_template_vertical(self._quote_template, vertical_scale)
+            self._scale_template_vertical(self._quote_template, vertical_scale, horizontal_scale)
             if self._quote_template is not None
             else None
         )
-        arrows = [self._scale_template_vertical(item, vertical_scale) for item in self._arrow_templates]
-        dots = [self._scale_template_vertical(item, vertical_scale) for item in self._dots_templates]
+        arrows = [
+            self._scale_template_vertical(item, vertical_scale, horizontal_scale)
+            for item in self._arrow_templates
+        ]
+        dots = [
+            self._scale_template_vertical(item, vertical_scale, horizontal_scale)
+            for item in self._dots_templates
+        ]
         scaled = (quote, arrows, dots)
         if len(cache) >= 8:
             cache.clear()
-        cache[vertical_scale] = scaled
+        cache[key] = scaled
         return scaled
 
     @property
@@ -1078,7 +1103,10 @@ class Exploration(Runtime):
 
     def __init__(self, context):
         super().__init__(context)
-        self._detector = DialogueDetector(vertical_scale_fn=lambda: self.capture_vertical_scale)
+        self._detector = DialogueDetector(
+            vertical_scale_fn=lambda: self.capture_vertical_scale,
+            horizontal_scale_fn=lambda: self.capture_horizontal_scale,
+        )
         self._pickup = PickupDetector()
         self._fishing_vision: FishingVision | None = None
         self._food_vision: FoodVision | None = None
@@ -1684,7 +1712,10 @@ class Exploration(Runtime):
                     pickup_on = False
         if fishing_on:
             from maapetit.agent.fishing_vision import FishingVision
-            self._fishing_vision = FishingVision(fullscreen=self.display_profile == DisplayProfile.FULLSCREEN)
+            self._fishing_vision = FishingVision(
+                fullscreen=self.display_profile == DisplayProfile.FULLSCREEN,
+                horizontal_scale_fn=lambda: self.capture_horizontal_scale,
+            )
             if not self._fishing_vision.bite_ready:
                 self.log("缺少咬钩图标模板（resource/image/fishing/bite_icon.png），自动提竿将跳过。")
                 fishing_on = False
