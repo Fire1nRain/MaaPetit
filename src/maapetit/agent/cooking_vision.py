@@ -100,16 +100,8 @@ HQ_CANCEL_CC_THRESHOLD = 0.72
 HQ_STRUCTURAL_TITLE_CC = 0.58
 HQ_STRUCTURAL_CANCEL_CC = 0.65
 
-# Precomputed left-arc annulus masks (excluding top-right swap icon and bottom-right count badge).
-_SLOT_GRID_Y, _SLOT_GRID_X = np.ogrid[
-    -SLOT_PATCH_RADIUS : SLOT_PATCH_RADIUS + 1,
-    -SLOT_PATCH_RADIUS : SLOT_PATCH_RADIUS + 1,
-]
-_SLOT_DIST = np.hypot(_SLOT_GRID_X, _SLOT_GRID_Y)
-_SLOT_ANG = np.degrees(np.arctan2(_SLOT_GRID_Y, _SLOT_GRID_X))
-_SLOT_LEFT_ARC = (_SLOT_ANG >= 100.0) | (_SLOT_ANG <= -90.0)
-_SLOT_RIM_MASK = (_SLOT_DIST >= 32.0) & (_SLOT_DIST <= 35.0) & _SLOT_LEFT_ARC
-_SLOT_BG_MASK = (_SLOT_DIST >= 24.0) & (_SLOT_DIST <= 29.0) & _SLOT_LEFT_ARC
+# Left-arc annulus masks (excluding the top-right swap icon and bottom-right count badge),
+# cached per horizontal squeeze.
 _SLOT_MASK_CACHE: dict[float, tuple[int, MaskBool, MaskBool]] = {}
 
 
@@ -122,18 +114,18 @@ def _slot_masks(horizontal_scale: float) -> tuple[int, MaskBool, MaskBool]:
     space so the original rim/background thresholds remain valid.
     """
     scale = min(1.0, max(0.4, float(horizontal_scale)))
-    if scale >= 0.999:
-        return SLOT_PATCH_RADIUS, _SLOT_RIM_MASK, _SLOT_BG_MASK
     cached = _SLOT_MASK_CACHE.get(scale)
     if cached is not None:
         return cached
-    half_width = max(1, int(np.ceil(35.0 * scale)))
+    half_width = (
+        SLOT_PATCH_RADIUS if scale >= 0.999 else max(1, int(np.ceil(35.0 * scale)))
+    )
     gy, gx = np.ogrid[
         -SLOT_PATCH_RADIUS : SLOT_PATCH_RADIUS + 1,
         -half_width : half_width + 1,
     ]
-    ref_x = gx.astype(np.float32) / scale
-    ref_y = gy.astype(np.float32)
+    ref_x = gx if scale >= 0.999 else gx / scale
+    ref_y = gy
     dist = np.hypot(ref_x, ref_y)
     ang = np.degrees(np.arctan2(ref_y, ref_x))
     left_arc = (ang >= 100.0) | (ang <= -90.0)
@@ -142,6 +134,7 @@ def _slot_masks(horizontal_scale: float) -> tuple[int, MaskBool, MaskBool]:
     cached = (half_width, rim, bg)
     _SLOT_MASK_CACHE[scale] = cached
     return cached
+
 
 # Thresholds calibrated with >0.32 separation margin against 1,300+ historical non-cooking frames.
 SKIP_ESC_CC_THRESHOLD = 0.78

@@ -275,6 +275,22 @@ class TestDisplayProfiles(unittest.TestCase):
         self.assertEqual(squashed.shape[:2], (40, round(60 * 0.7442)))
         self.assertIs(anisotropic_scale(image), image)
 
+    def test_fishing_bite_templates_follow_horizontal_squeeze(self):
+        plain = fv_mod.FishingVision()
+        squeezed = fv_mod.FishingVision(horizontal_scale_fn=lambda: 0.75)
+        squeezed._sync_horizontal_scale()
+        self.assertTrue(plain._bite_templates)
+        self.assertEqual(len(plain._bite_templates), len(squeezed._bite_templates))
+        for (scale, plain_tpl), (squeezed_scale, squeezed_tpl) in zip(
+            plain._bite_templates, squeezed._bite_templates
+        ):
+            self.assertEqual(scale, squeezed_scale)
+            self.assertEqual(plain_tpl.shape[0], squeezed_tpl.shape[0])
+        self.assertLess(
+            max(tpl.shape[1] for _, tpl in squeezed._bite_templates),
+            max(tpl.shape[1] for _, tpl in plain._bite_templates),
+        )
+
     def test_template_scale_x_recovers_horizontally_squashed_glyph(self):
         glyph = np.zeros((40, 60, 3), dtype=np.uint8)
         glyph[:, :] = (30, 30, 30)

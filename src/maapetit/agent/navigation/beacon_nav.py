@@ -346,8 +346,8 @@ def _is_sprinting(
     h, w = frame.shape[:2]
     gx, gy, gw, gh = SPRINT_GLOW_ROI
     _, ry, _, rh = scale_bottom_anchored_roi((0, gy, 0, gh), vertical_scale)
-    rx = _hud_x(gx, horizontal_scale)
-    rw = max(1, _hud_x(gx + gw, horizontal_scale) - rx)
+    rx = hud_x(gx, horizontal_scale)
+    rw = max(1, hud_x(gx + gw, horizontal_scale) - rx)
     if h < ry + rh or w < rx + rw or rw <= 0 or rh <= 0:
         return False
 
@@ -408,15 +408,6 @@ SPRINT_BUTTON_ROI = (1202, 640, 44, 55)
 SPRINT_BUTTON_CX = 1223
 
 
-def _hud_x(x: int, horizontal_scale: float) -> int:
-    """Map an edge-anchored 1280x720 x into a horizontally squeezed frame.
-
-    HUD elements keep their distance to the nearest screen edge, so ultrawide pushes
-    them outwards (ref 1202 -> 1222) instead of squeezing them towards the centre.
-    """
-    return hud_x(x, horizontal_scale)
-
-
 def sprint_button_state(
     frame: Frame, *, vertical_scale: float = 1.0, horizontal_scale: float = 1.0,
 ) -> bool | None:
@@ -426,11 +417,11 @@ def sprint_button_state(
 
     x, y, w, h = SPRINT_BUTTON_ROI
     _, ry, _, rh = scale_bottom_anchored_roi((0, y, 0, h), vertical_scale)
-    rx = _hud_x(x, horizontal_scale)
+    rx = hud_x(x, horizontal_scale)
     # Widen by one pixel on each side: the icon is right-anchored, so a squeezed icon can
     # straddle the reference right edge.
     rx0 = max(0, rx - 1)
-    rx1 = min(frame.shape[1], max(rx0 + 1, _hud_x(x + w, horizontal_scale) + 1))
+    rx1 = min(frame.shape[1], max(rx0 + 1, hud_x(x + w, horizontal_scale) + 1))
     ry0 = max(0, ry)
     ry1 = min(frame.shape[0], ry0 + max(1, rh))
     if frame.shape[0] < ry1 or frame.shape[1] < rx1:
@@ -443,7 +434,7 @@ def sprint_button_state(
     )
     _, _, stats, centers = cv2.connectedComponentsWithStats(cream.astype(np.uint8))
     squeeze = min(1.0, max(0.4, float(horizontal_scale)))
-    expected_x = _hud_x(SPRINT_BUTTON_CX, horizontal_scale)
+    expected_x = hud_x(SPRINT_BUTTON_CX, horizontal_scale)
     expected_y = 720 - 51 * vertical_scale
     for (_, _, width, height, area), (cx, cy) in zip(stats[1:], centers[1:]):
         if (
@@ -698,7 +689,7 @@ class BeaconNavigator:
                 frame = self.runtime.capture()
                 if self.detect_target_interact(frame, target_name):
                     return (True, actual_dir)
-                if _has_jump_prompt(frame, vertical_scale=self.runtime.capture_vertical_scale):
+                if _has_jump_prompt(frame, vertical_scale=getattr(self.runtime, "capture_vertical_scale", 1.0)):
                     self._tap_key(adapter, VK_SPACE)
                 now = wall_time.monotonic()
                 if now - prev_side_at >= 0.30:
@@ -785,7 +776,7 @@ class BeaconNavigator:
                         adapter.release()
                         return True
                 if now - last_jump_at >= 0.55 and _has_jump_prompt(
-                    frame, vertical_scale=self.runtime.capture_vertical_scale
+                    frame, vertical_scale=getattr(self.runtime, "capture_vertical_scale", 1.0)
                 ):
                     self._tap_key(adapter, VK_SPACE)
                     last_jump_at = now
@@ -881,7 +872,11 @@ class BeaconNavigator:
 
                 # 7. Auto-enable sprint via LShift (toggle) on open runs, staying controlled right after pier unsticking.
                 if (
-                    not _is_sprinting(frame)
+                    not _is_sprinting(
+                        frame,
+                        vertical_scale=getattr(self.runtime, "capture_vertical_scale", 1.0),
+                        horizontal_scale=getattr(self.runtime, "capture_horizontal_scale", 1.0),
+                    )
                     and now - last_sprint_toggle >= 1.8
                     and now - last_unstick_at >= 3.0
                     and flank_attempts == 0
@@ -936,7 +931,15 @@ class BeaconNavigator:
                         else:
                             direction = 1
 
-                        speed_scale = 0.65 if _is_sprinting(frame) else 1.0
+                        speed_scale = (
+                            0.65
+                            if _is_sprinting(
+                                frame,
+                                vertical_scale=getattr(self.runtime, "capture_vertical_scale", 1.0),
+                                horizontal_scale=getattr(self.runtime, "capture_horizontal_scale", 1.0),
+                            )
+                            else 1.0
+                        )
                         if in_pier_water:
                             back_s = (1.75, 2.25, 2.50, 2.75)[min(flank_attempts - 1, 3)] * speed_scale
                             max_back_s = (2.85, 3.35, 3.60, 3.90)[min(flank_attempts - 1, 3)] * speed_scale

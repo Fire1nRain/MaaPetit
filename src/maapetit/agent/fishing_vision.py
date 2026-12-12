@@ -1236,8 +1236,12 @@ class FishingVision:
             for scale in BITE_SCALES:
                 sw = max(8, int(round(bw * scale * hx)))
                 sh = max(8, int(round(bh * scale)))
-                interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
-                scaled = bite if abs(scale - 1.0) < 1e-6 else cv2.resize(bite, (sw, sh), interpolation=interp)
+                interp = cv2.INTER_AREA if scale < 1.0 or hx < 1.0 else cv2.INTER_CUBIC
+                scaled = (
+                    bite
+                    if (sw, sh) == (bw, bh)
+                    else cv2.resize(bite, (sw, sh), interpolation=interp)
+                )
                 scaled_c = np.ascontiguousarray(scaled)
                 self._bite_templates.append((scale, scaled_c))
                 max_dim = max(max_dim, sw, sh)

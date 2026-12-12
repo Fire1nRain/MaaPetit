@@ -408,11 +408,6 @@ class PickupDetector:
         except Exception:
             return 1.0
 
-    @staticmethod
-    def _panel_x(x: int, horizontal_scale: float) -> int:
-        """Map a centred-panel reference x into a horizontally squeezed frame."""
-        return panel_x(x, horizontal_scale)
-
     def _templates(self) -> tuple[Frame | None, Frame | None]:
         """Templates re-baked for the current horizontal squeeze."""
         scale = self._horizontal_scale()
@@ -529,8 +524,8 @@ class PickupDetector:
         y1 = max(0, fy - 20)
         y2 = min(720, fy + 20)
         h_scale = self._horizontal_scale()
-        x1 = self._panel_x(875, h_scale)
-        x2 = max(x1 + 1, self._panel_x(1055, h_scale))
+        x1 = panel_x(875, h_scale)
+        x2 = max(x1 + 1, panel_x(1055, h_scale))
         crop = frame[y1:y2, x1:x2]
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         return cv2.resize(gray, (36, 10), interpolation=cv2.INTER_AREA).astype(np.int16)
@@ -567,8 +562,8 @@ class PickupDetector:
         f_tpl, pickup_tpl = self._templates()
         if f_tpl is not None:
             fx, fy0, fw, fh = INTERACT_F_ROI
-            fx0 = self._panel_x(fx, h_scale)
-            fx1 = max(fx0 + 1, self._panel_x(fx + fw, h_scale))
+            fx0 = panel_x(fx, h_scale)
+            fx1 = max(fx0 + 1, panel_x(fx + fw, h_scale))
             sq_f, cc_f, _, ly = self._match_bgr(frame[fy0 : fy0 + fh, fx0:fx1], f_tpl)
             if cc_f < INTERACT_F_CC_THRESHOLD or sq_f < INTERACT_F_SQ_THRESHOLD:
                 self.reset_cache()
@@ -581,8 +576,8 @@ class PickupDetector:
         if pickup_tpl is not None and self.is_whitelisted(PICKUP_LABEL_PICK):
             ry = max(0, fy - 26)
             rh = min(52, 720 - ry)
-            px0 = self._panel_x(PICKUP_PILL_X, h_scale)
-            px1 = max(px0 + 1, self._panel_x(PICKUP_PILL_X + PICKUP_PILL_W, h_scale))
+            px0 = panel_x(PICKUP_PILL_X, h_scale)
+            px1 = max(px0 + 1, panel_x(PICKUP_PILL_X + PICKUP_PILL_W, h_scale))
             crop = frame[ry : ry + rh, px0:px1]
             sq_p, cc_p, lx_p, ly_p = self._match_bgr(crop, pickup_tpl)
             if (

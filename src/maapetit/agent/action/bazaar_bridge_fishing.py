@@ -329,11 +329,15 @@ class BazaarBridgeFishingAction(CustomAction):
         last_sprint_tap: float,
         *,
         want_sprint: bool,
+        vertical_scale: float = 1.0,
+        horizontal_scale: float = 1.0,
     ) -> float:
         """Toggle LShift sprint on or off to match `want_sprint` using the bottom-right glow."""
         if (now_t - last_sprint_tap) < 1.1:
             return last_sprint_tap
-        if _is_sprinting(frame) == want_sprint:
+        if _is_sprinting(
+            frame, vertical_scale=vertical_scale, horizontal_scale=horizontal_scale
+        ) == want_sprint:
             return last_sprint_tap
         adapter.check()
         adapter._down(_LSHIFT_BINDING)
@@ -526,8 +530,20 @@ class BazaarBridgeFishingAction(CustomAction):
                             and st_ex.water_right_ratio < 0.04
                         ):
                             _release_move_keys()
-                            if _is_sprinting(frame):
-                                self._set_sprint(adapter, frame, now_m, 0.0, want_sprint=False)
+                            if _is_sprinting(
+                                frame,
+                                vertical_scale=getattr(runtime, "capture_vertical_scale", 1.0),
+                                horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
+                            ):
+                                self._set_sprint(
+                                    adapter,
+                                    frame,
+                                    now_m,
+                                    0.0,
+                                    want_sprint=False,
+                                    vertical_scale=getattr(runtime, "capture_vertical_scale", 1.0),
+                                    horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
+                                )
                             return BazaarPose(
                                 x=last_pose.x,
                                 y=target_y,
@@ -552,8 +568,20 @@ class BazaarBridgeFishingAction(CustomAction):
 
                 if abs(dx_w) <= tol_x and abs(dy_w) <= tol_y:
                     _release_move_keys()
-                    if _is_sprinting(frame):
-                        self._set_sprint(adapter, frame, now_m, 0.0, want_sprint=False)
+                    if _is_sprinting(
+                        frame,
+                        vertical_scale=getattr(runtime, "capture_vertical_scale", 1.0),
+                        horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
+                    ):
+                        self._set_sprint(
+                            adapter,
+                            frame,
+                            now_m,
+                            0.0,
+                            want_sprint=False,
+                            vertical_scale=getattr(runtime, "capture_vertical_scale", 1.0),
+                            horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
+                        )
                     return pose
 
                 # Track metric progress for obstacle/NPC dodge.
@@ -604,11 +632,23 @@ class BazaarBridgeFishingAction(CustomAction):
                 if allow_sprint and (now_m - start) >= 0.12 and (held_x is not None or held_y is not None):
                     if dist > 165.0:
                         last_sprint_tap = self._set_sprint(
-                            adapter, frame, now_m, last_sprint_tap, want_sprint=True
+                            adapter,
+                            frame,
+                            now_m,
+                            last_sprint_tap,
+                            want_sprint=True,
+                            vertical_scale=getattr(runtime, "capture_vertical_scale", 1.0),
+                            horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
                         )
                     elif dist <= 145.0:
                         last_sprint_tap = self._set_sprint(
-                            adapter, frame, now_m, last_sprint_tap, want_sprint=False
+                            adapter,
+                            frame,
+                            now_m,
+                            last_sprint_tap,
+                            want_sprint=False,
+                            vertical_scale=getattr(runtime, "capture_vertical_scale", 1.0),
+                            horizontal_scale=getattr(runtime, "capture_horizontal_scale", 1.0),
                         )
 
                 runtime.sleep(0.04 if dist <= 150.0 else 0.06)

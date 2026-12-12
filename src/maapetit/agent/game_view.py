@@ -217,6 +217,7 @@ class GameViewport:
         cy = y * self.ui_scale
         return (self.left + max(0, min(width - 1, round(cx))),
                 self.top + max(0, min(height - 1, round(cy))))
+
     def normalize(self, frame: Frame) -> Frame:
         if self == REFERENCE_VIEWPORT:
             return frame
