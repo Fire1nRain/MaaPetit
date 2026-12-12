@@ -33,6 +33,7 @@ import type {
 import {
   clampAddTaskPanelHeight,
   DEFAULT_MAX_LOGS_PER_INSTANCE,
+  DEFAULT_PIN_CLICK_THROUGH_OPACITY,
   defaultAddTaskPanelHeight,
   defaultDebugOverlaySettings,
   defaultExternalNotificationSettings,
@@ -2388,6 +2389,17 @@ export const useAppStore = create<AppState>()(
         // 调用方会显式带上 opacityCustomized，避免把自己也标成手动设置。
         if (patch.opacity !== undefined && patch.opacityCustomized === undefined) {
           next.opacityCustomized = true;
+        }
+        // 穿透生效且没手动调过透明度时，自动带上默认半透明。
+        // 放在状态更新里而不是 effect 里：置顶那一次就带着 80% 一起下发，
+        // 不会先按 100% 同步一次再纠正，避免窗口闪一下。
+        if (
+          next.enabled &&
+          next.clickThrough &&
+          !next.opacityCustomized &&
+          next.opacity !== DEFAULT_PIN_CLICK_THROUGH_OPACITY
+        ) {
+          next.opacity = DEFAULT_PIN_CLICK_THROUGH_OPACITY;
         }
         return { windowPin: next };
       }),

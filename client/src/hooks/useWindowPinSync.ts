@@ -1,9 +1,7 @@
 import { useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { useShallow } from 'zustand/react/shallow';
 
 import { useAppStore } from '@/stores/appStore';
-import { DEFAULT_PIN_CLICK_THROUGH_OPACITY } from '@/types/config';
 import { isTauri } from '@/utils/paths';
 import { loggers } from '@/utils/logger';
 
@@ -13,27 +11,12 @@ import { loggers } from '@/utils/logger';
  * 穿透只在置顶时真正生效（Rust 内部做 `enabled && click_through`）；按住 `Alt` 由
  * Rust 的跟踪线程临时恢复交互。置顶与透明度都不持久化，冷启动时 store 回到默认值，
  * 这里会顺带把窗口复位。
+ *
+ * 「开穿透自动带 80%」由 `setWindowPin` 在状态更新时一次算好，这里不再补第二次调用——
+ * 否则置顶那一下会先按 100% 同步、再纠正成 80%，窗口肉眼可见地闪一下。
  */
 export function useWindowPinSync(ready: boolean) {
-  const { windowPin, setWindowPin } = useAppStore(
-    useShallow((state) => ({
-      windowPin: state.windowPin,
-      setWindowPin: state.setWindowPin,
-    })),
-  );
-
-  const clickThroughActive = windowPin.enabled && windowPin.clickThrough;
-
-  // 穿透生效时自动带上半透明：用户没手动调过就用默认 80%，调过就保留自己的值。
-  useEffect(() => {
-    if (!ready || !clickThroughActive || windowPin.opacityCustomized) return;
-    if (windowPin.opacity === DEFAULT_PIN_CLICK_THROUGH_OPACITY) return;
-
-    setWindowPin({
-      opacity: DEFAULT_PIN_CLICK_THROUGH_OPACITY,
-      opacityCustomized: false,
-    });
-  }, [ready, clickThroughActive, windowPin.opacity, windowPin.opacityCustomized, setWindowPin]);
+  const windowPin = useAppStore((state) => state.windowPin);
 
   useEffect(() => {
     if (!isTauri() || !ready) return;

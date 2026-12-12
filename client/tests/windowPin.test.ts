@@ -57,4 +57,32 @@ describe('window pin settings', () => {
     setWindowPin({ opacity: 80, opacityCustomized: false });
     expect(useAppStore.getState().windowPin.opacityCustomized).toBe(false);
   });
+
+  it('auto-applies the default opacity in the same update that pins the window', () => {
+    // 置顶与 80% 必须在同一次状态更新里落定：分两步会先按 100% 同步给 Rust，窗口闪一下。
+    useAppStore.getState().setWindowPin({ enabled: true });
+
+    const { windowPin } = useAppStore.getState();
+    expect(windowPin.enabled).toBe(true);
+    expect(windowPin.opacity).toBe(DEFAULT_PIN_CLICK_THROUGH_OPACITY);
+    expect(windowPin.opacityCustomized).toBe(false);
+  });
+
+  it('keeps a manually chosen opacity when pinning again', () => {
+    const { setWindowPin } = useAppStore.getState();
+
+    setWindowPin({ opacity: 60 });
+    setWindowPin({ enabled: true });
+
+    expect(useAppStore.getState().windowPin.opacity).toBe(60);
+  });
+
+  it('does not dim the window while click-through is off', () => {
+    const { setWindowPin } = useAppStore.getState();
+
+    setWindowPin({ clickThrough: false });
+    setWindowPin({ enabled: true });
+
+    expect(useAppStore.getState().windowPin.opacity).toBe(100);
+  });
 });

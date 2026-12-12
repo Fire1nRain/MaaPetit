@@ -224,7 +224,7 @@ mod win32_pin {
         }
     }
 
-    /// 一次性同步「点击穿透 + 整窗 alpha」，返回是否改动了样式位。
+    /// 一次性同步「点击穿透 + 整窗 alpha」。
     ///
     /// 必须自己写 `GWL_EXSTYLE`，不能用 Tauri 的 `set_ignore_cursor_events`：
     /// tao 的实现走 `execute_in_thread` **异步**投递，且 `apply_diff` 里会用自己缓存的
@@ -233,15 +233,14 @@ mod win32_pin {
     /// 按一下 Alt 才刷新回来」和「透明度 100% 时穿透失效」两个 bug 的共同根因。
     ///
     /// 自己单次写样式 + 主动 `SWP_FRAMECHANGED`，才能保证两位同时生效且顺序可控。
-    pub fn apply_appearance(window: &WebviewWindow, click_through: bool, alpha: f64) -> bool {
+    pub fn apply_appearance(window: &WebviewWindow, click_through: bool, alpha: f64) {
         let Some(hwnd) = hwnd_of(window) else {
-            return false;
+            return;
         };
         let want = desired_ex_bits(click_through, alpha);
         unsafe {
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let changed = (style & EX_STYLE_MASK) != want;
-            if changed {
+            if (style & EX_STYLE_MASK) != want {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (style & !EX_STYLE_MASK) | want);
                 // 新加的 WS_EX_LAYERED 必须刷新一次窗口框架才会参与合成，否则 alpha 不生效。
                 SetWindowPos(
@@ -257,7 +256,6 @@ mod win32_pin {
             if want & WS_EX_LAYERED != 0 {
                 SetLayeredWindowAttributes(hwnd, 0, alpha_byte(alpha), LWA_ALPHA);
             }
-            changed
         }
     }
 
@@ -295,9 +293,7 @@ mod win32_pin {
     pub fn set_capture_excluded(_window: &WebviewWindow, _excluded: bool) {}
 
     /// 非 Windows 平台没有等价的整窗 alpha / 穿透接口，置顶交给 Tauri 的跨平台实现。
-    pub fn apply_appearance(_window: &WebviewWindow, _click_through: bool, _alpha: f64) -> bool {
-        false
-    }
+    pub fn apply_appearance(_window: &WebviewWindow, _click_through: bool, _alpha: f64) {}
 
     pub fn set_topmost(window: &WebviewWindow, topmost: bool) {
         if let Err(error) = window.set_always_on_top(topmost) {
@@ -315,8 +311,8 @@ fn apply_window_state(window: &WebviewWindow, options: WindowPinOptions) {
     win32_pin::set_capture_excluded(window, options.enabled);
 
     let alpha = if options.enabled { options.opacity } else { MAX_OPACITY };
-    // 同步时也要看 Alt：否则用户正按着 Alt 拖透明度滑块，每次 sync 都会把窗口重新锁成穿透，
-    // 而跟踪线程的 `last_ignore` 仍是 false，会以为「已经穿透了」而不再处理，导致 Alt 失效。
+    // 同步时也要看 Alt：用户正按着 Alt 拖透明度滑块时，跟踪线程认为窗口此刻应当可交互，
+    // 如果这里不看 Alt 就会把窗口重新锁回穿透，表现为「调完透明度 Alt 失灵、要重按一次」。
     let click_through = options.enabled
         && options.click_through
         && CLICK_THROUGH_SUPPORTED
@@ -353,10 +349,11 @@ fn ensure_tracker_running(app: &AppHandle) {
     };
 
     let app_handle = app.clone();
+    let thread_flag = stop_flag.clone();
     std::thread::Builder::new()
         .name("maapetit-window-pin".into())
         .spawn(move || {
-            while !stop_flag.load(Ordering::Acquire) {
+            while !thread_flag.load(Ordering::Acquire) {
                 let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) else {
                     break;
                 };
@@ -382,9 +379,25 @@ fn ensure_tracker_running(app: &AppHandle) {
                 std::thread::sleep(Duration::from_millis(TRACKER_POLL_MS));
             }
 
-            // 线程退出时兜底解除穿透，避免窗口被永久锁死。
-            if let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) {
-                win32_pin::apply_appearance(&window, false, MAX_OPACITY);
+            // 退出时先把自己登记的 stop 标志清掉，否则下次置顶会以为「已经有线程在跑」而不再启动。
+            // 顺带判断是否已被新线程接管：快速「取消置顶 → 再置顶」时旧线程可能晚于新线程退出，
+            // 这时再去改样式会把它刚设好的状态冲掉，所以交给新线程，自己只清标志。
+            let superseded = {
+                let mut st = state_lock().lock().unwrap();
+                match st.tracker_stop.as_ref() {
+                    Some(current) if !Arc::ptr_eq(current, &thread_flag) => true,
+                    _ => {
+                        st.tracker_stop = None;
+                        false
+                    }
+                }
+            };
+
+            // 兜底解除穿透，避免窗口被永久锁死（取消置顶、窗口销毁时都走这里）。
+            if !superseded {
+                if let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) {
+                    win32_pin::apply_appearance(&window, false, MAX_OPACITY);
+                }
             }
         })
         .ok();
@@ -394,13 +407,8 @@ fn ensure_tracker_running(app: &AppHandle) {
 #[tauri::command]
 pub fn sync_window_pin(app: AppHandle, options: WindowPinOptions) -> Result<(), String> {
     let options = options.normalized();
-    {
-        let mut st = state_lock().lock().unwrap();
-        st.options = options;
-        if !options.enabled {
-            stop_tracker_locked(&mut st);
-        }
-    }
+    // 只写状态，线程的启停统一交给 `ensure_tracker_running`（它也会处理取消置顶的情况）。
+    state_lock().lock().unwrap().options = options;
 
     let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
         return Ok(());

@@ -78,11 +78,9 @@ export function WindowPinControl() {
         ref={buttonRef}
         type="button"
         data-testid="statusbar-window-pin"
-        aria-pressed={pinned}
-        onClick={() => {
-          setOpen((prev) => !prev);
-          updatePosition();
-        }}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
         title={pinned ? t('windowPin.pinned') : t('windowPin.title')}
         aria-label={pinned ? t('windowPin.pinned') : t('windowPin.title')}
         className={clsx(
@@ -138,25 +136,21 @@ export function WindowPinControl() {
               <p className="leading-relaxed text-text-muted">{t('windowPin.clickThroughHint')}</p>
             </div>
 
-            {/* 穿透期间整窗收不到鼠标事件，Alt 是唯一的解除入口，必须一眼能看到 */}
-            <div
-              className={clsx(
-                'rounded-md border px-2.5 py-2 space-y-1',
-                clickThroughActive
-                  ? 'border-warning/60 bg-warning/15 text-warning'
-                  : 'border-warning/35 bg-warning/10 text-warning',
-              )}
-            >
-              <div className="flex items-center gap-1.5 font-semibold">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{t('windowPin.altTitle')}</span>
+            {/* 穿透期间整窗收不到鼠标事件，Alt 是唯一的解除入口，必须一眼能看到。
+                只在穿透真正生效时出现：没置顶或关掉穿透时提示「按住 Alt」反而会误导。 */}
+            {clickThroughActive && (
+              <div className="rounded-md border border-warning/60 bg-warning/15 px-2.5 py-2 space-y-1 text-warning">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('windowPin.altTitle')}</span>
+                </div>
+                <p className="leading-relaxed text-text-secondary">
+                  {t('windowPin.altHintBefore')}
+                  <kbd className="mp-kbd mx-1 !h-5 !px-1.5 !rounded-[4px] align-middle">Alt</kbd>
+                  {t('windowPin.altHintAfter')}
+                </p>
               </div>
-              <p className="leading-relaxed text-text-secondary">
-                {t('windowPin.altHintBefore')}
-                <kbd className="mp-kbd mx-1 !h-5 !px-1.5 !rounded-[4px] align-middle">Alt</kbd>
-                {t('windowPin.altHintAfter')}
-              </p>
-            </div>
+            )}
 
             <div className={clsx('space-y-1', !pinned && 'opacity-50')}>
               <div className="flex items-center justify-between">
