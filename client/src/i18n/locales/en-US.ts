@@ -476,6 +476,17 @@ export default {
     close: 'Close',
   },
 
+  // Main window pin
+  windowPin: {
+    title: 'Keep on top',
+    pinned: 'Pinned on top',
+    enable: 'Always on top',
+    hint: 'Floats above the game in windowed or borderless fullscreen. Exclusive fullscreen is owned by the system and cannot be covered.',
+    opacity: 'Opacity',
+    clickThrough: 'Click-through while automating',
+    clickThroughHint: 'Prevents the pinned window from blocking automated clicks; only applies while a task is running. Hold Alt to interact with the window.',
+  },
+
   // Settings
   settings: {
     title: 'Settings',

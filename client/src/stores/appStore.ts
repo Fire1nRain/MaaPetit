@@ -28,6 +28,7 @@ import type {
   MxuConfig,
   RecentlyClosedInstance,
   SavedTask,
+  WindowPinSettings,
 } from '@/types/config';
 import {
   clampAddTaskPanelHeight,
@@ -36,6 +37,7 @@ import {
   defaultDebugOverlaySettings,
   defaultExternalNotificationSettings,
   defaultFishingOverlaySettings,
+  defaultWindowPinSettings,
   defaultMirrorChyanSettings,
   normalizeAutoUpdateInterval,
   normalizeDebugOverlaySettings,
@@ -152,6 +154,22 @@ function normalizeFishingOverlaySettings(raw?: Partial<FishingOverlaySettings> |
     collapsed: Boolean(raw.collapsed),
     clickThroughLocked: Boolean(raw.clickThroughLocked),
     opacity,
+  };
+}
+
+function normalizeWindowPinSettings(raw?: Partial<WindowPinSettings> | null): WindowPinSettings {
+  if (!raw || typeof raw !== 'object') {
+    return { ...defaultWindowPinSettings };
+  }
+  const rawOpacity = Number(raw.opacity);
+  const opacity = Number.isFinite(rawOpacity)
+    ? Math.max(40, Math.min(100, Math.round(rawOpacity)))
+    : defaultWindowPinSettings.opacity;
+
+  return {
+    enabled: Boolean(raw.enabled),
+    opacity,
+    clickThrough: raw.clickThrough === undefined ? defaultWindowPinSettings.clickThrough : Boolean(raw.clickThrough),
   };
 }
 
@@ -1679,6 +1697,7 @@ export const useAppStore = create<AppState>()(
         hdrCaptureMode: normalizeHdrCaptureMode(config.settings.hdrCaptureMode),
         hdrBrightness: clampHdrBrightness(config.settings.hdrBrightness),
         fishingOverlay: normalizeFishingOverlaySettings(config.settings.fishingOverlay),
+        windowPin: normalizeWindowPinSettings(config.settings.windowPin),
         onboardingCompleted: config.settings.onboardingCompleted ?? false,
         setupVersion: config.settings.setupVersion ?? 0,
         preflightAcks: config.settings.preflightAcks ?? [],
@@ -2352,6 +2371,16 @@ export const useAppStore = create<AppState>()(
         }),
       })),
 
+    // 主窗口置顶（Pin）设置
+    windowPin: { ...defaultWindowPinSettings },
+    setWindowPin: (patch) =>
+      set((state) => ({
+        windowPin: normalizeWindowPinSettings({
+          ...state.windowPin,
+          ...patch,
+        }),
+      })),
+
     // 新用户引导
     onboardingCompleted: false,
     setOnboardingCompleted: (completed) => set({ onboardingCompleted: completed }),
@@ -2839,6 +2868,7 @@ function generateConfig(): MxuConfig {
           hdrCaptureMode: state.hdrCaptureMode,
           hdrBrightness: state.hdrBrightness,
           fishingOverlay: state.fishingOverlay,
+          windowPin: state.windowPin,
           onboardingCompleted: state.onboardingCompleted,
           setupVersion: state.setupVersion,
           preflightAcks: state.preflightAcks,

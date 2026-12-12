@@ -476,6 +476,17 @@ export default {
     close: '닫기',
   },
 
+  // 메인 창 항상 위(Pin)
+  windowPin: {
+    title: '창 항상 위',
+    pinned: '항상 위 고정됨',
+    enable: '항상 위에 표시',
+    hint: '창 모드 / 테두리 없는 전체 화면에서는 게임 위에 표시됩니다. 독점 전체 화면은 시스템이 점유하므로 덮을 수 없습니다.',
+    opacity: '불투명도',
+    clickThrough: '자동화 중 마우스 통과',
+    clickThroughHint: '고정된 창이 자동 클릭을 가로막지 않도록 합니다(자동화 실행 중에만 적용). Alt를 누르면 창을 조작할 수 있습니다.',
+  },
+
   // 설정
   settings: {
     title: '설정',

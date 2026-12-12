@@ -19,6 +19,19 @@ Click the gear icon in the top-right title bar to configure appearance themes, i
   - `Berry Crimson`
 - **Custom Accents & Background**: Define custom hex palettes under **Custom Accents**, or set a custom **Background Image** with adjustable **Background Opacity**.
 
+## Keep on Top & Pinned Opacity
+
+Click the pin button on the right side of the status bar to keep the whole MaaPetit window on top while you play or while automation runs. The popover exposes three options:
+
+- **Always on top**: pins the main window above everything else. This works with **windowed** and **borderless fullscreen** game modes.
+- **Opacity** (40%–100%): applies only while pinned, so the game shows through. Setting it back to 100% restores a fully opaque window; turning the pin off keeps the value but renders the window opaque.
+- **Click-through while automating** (on by default): while a task is running, the pinned window ignores mouse clicks so it cannot swallow the simulated clicks aimed at the game. **Hold `Alt`** to interact with the window temporarily (drag it or unpin). The window becomes clickable again as soon as the run ends, and manual play is unaffected.
+
+> [!IMPORTANT]
+> **Exclusive fullscreen cannot be covered.** In that mode the game owns the display output directly and no regular topmost window can appear above it — a Windows limitation. Switch the game to **Windowed** or **Borderless Fullscreen** for the pinned window to float on top.
+>
+> While pinned, the client excludes its own window from screen capture and recording (`WDA_EXCLUDEFROMCAPTURE`) so it cannot pollute recognition frames when it overlaps the game; this is reverted when you unpin. As a result, screenshots or recordings of the MaaPetit window appear blank while pinned — that is expected.
+
 ## Game Keybinds & Global Hotkeys
 
 If you changed any default controls inside *Petit Planet*, keep them synced under **Settings -> Task Settings -> Game Keybinds & Dialogue Assist**:

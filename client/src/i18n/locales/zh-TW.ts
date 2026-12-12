@@ -476,6 +476,17 @@ export default {
     close: '關閉',
   },
 
+  // 主視窗置頂（Pin）
+  windowPin: {
+    title: '視窗置頂',
+    pinned: '已置頂',
+    enable: '常駐最前',
+    hint: '視窗化 / 無邊框全螢幕下會浮在遊戲之上；獨佔全螢幕由系統接管，無法覆蓋。',
+    opacity: '不透明度',
+    clickThrough: '自動化時滑鼠穿透',
+    clickThroughHint: '避免置頂視窗擋住自動點擊，僅在自動化執行期間生效；按住 Alt 可臨時操作視窗。',
+  },
+
   // 設定
   settings: {
     title: '設定',
