@@ -126,18 +126,10 @@ impl WindowPinOptions {
     }
 }
 
+#[derive(Default)]
 struct PinState {
     options: WindowPinOptions,
     tracker_stop: Option<Arc<AtomicBool>>,
-}
-
-impl Default for PinState {
-    fn default() -> Self {
-        Self {
-            options: WindowPinOptions::default(),
-            tracker_stop: None,
-        }
-    }
 }
 
 static PIN_STATE: OnceLock<Mutex<PinState>> = OnceLock::new();
@@ -198,8 +190,8 @@ mod win32_pin {
     }
 
     fn hwnd_of(window: &WebviewWindow) -> Option<*mut c_void> {
-        let raw = window.hwnd().ok()?;
-        let hwnd = raw.0 as *mut c_void;
+        // `raw.0` 已经是 `*mut c_void`，不需要再 cast。
+        let hwnd = window.hwnd().ok()?.0;
         if hwnd.is_null() {
             None
         } else {
