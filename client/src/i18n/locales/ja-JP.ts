@@ -488,7 +488,8 @@ export default {
     altTitle: '固定中は既定でマウス透過になります',
     altHintBefore: '',
     altHintAfter: 'を押している間だけ操作できます（移動・不透明度の調整・固定解除）。離すとすぐにマウス透過へ戻ります。',
-    noPersistHint: '固定状態と不透明度は保存されません。マウス透過の設定だけが記憶されます。',
+    noPersistHint: '固定状態と不透明度は保存されません。',
+    clickThroughRemembered: 'マウス透過の設定だけが記憶されます。',
   },
 
   // 設定

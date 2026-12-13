@@ -141,6 +141,7 @@ fn state_lock() -> &'static Mutex<PinState> {
 #[cfg(target_os = "windows")]
 mod win32_pin {
     use std::ffi::c_void;
+    use std::sync::Mutex;
     use tauri::WebviewWindow;
 
     use super::{alpha_byte, desired_ex_bits, EX_STYLE_MASK, GWL_EXSTYLE, LWA_ALPHA, WS_EX_LAYERED};
@@ -162,6 +163,7 @@ mod win32_pin {
     #[link(name = "user32")]
     extern "system" {
         fn SetWindowLongPtrW(hwnd: *mut c_void, n_index: i32, dw_new_long: isize) -> isize;
+        fn GetWindowLongPtrW(hwnd: *mut c_void, n_index: i32) -> isize;
     }
 
     #[cfg(target_pointer_width = "32")]
@@ -169,15 +171,18 @@ mod win32_pin {
     extern "system" {
         #[link_name = "SetWindowLongW"]
         fn SetWindowLongPtrW(hwnd: *mut c_void, n_index: i32, dw_new_long: isize) -> isize;
+        #[link_name = "GetWindowLongW"]
+        fn GetWindowLongPtrW(hwnd: *mut c_void, n_index: i32) -> isize;
     }
 
     #[link(name = "user32")]
     extern "system" {
-        fn GetWindowLongPtrW(hwnd: *mut c_void, n_index: i32) -> isize;
         fn SetLayeredWindowAttributes(hwnd: *mut c_void, cr_key: u32, b_alpha: u8, dw_flags: u32)
             -> i32;
         fn SetWindowDisplayAffinity(hwnd: *mut c_void, dw_affinity: u32) -> i32;
         fn GetAsyncKeyState(v_key: i32) -> i16;
+        fn IsIconic(hwnd: *mut c_void) -> i32;
+        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
         fn SetWindowPos(
             hwnd: *mut c_void,
             hwnd_insert_after: *mut c_void,
@@ -216,6 +221,13 @@ mod win32_pin {
         }
     }
 
+    /// 上次成功应用的 `(click_through, alpha_byte)`。
+    ///
+    /// 跟踪线程每 55ms 跑一轮，绝大多数轮次目标状态都没变。没有缓存的话每轮都要跨线程
+    /// 调一次 `SetLayeredWindowAttributes`，触发 DWM 重新合成——纯属白烧 CPU。
+    /// 用 `Mutex` 而不是 `thread_local`：同步命令与跟踪线程都会写，必须共享同一份。
+    static LAST_APPLIED: Mutex<Option<(bool, u8)>> = Mutex::new(None);
+
     /// 一次性同步「点击穿透 + 整窗 alpha」。
     ///
     /// 必须自己写 `GWL_EXSTYLE`，不能用 Tauri 的 `set_ignore_cursor_events`：
@@ -229,10 +241,22 @@ mod win32_pin {
         let Some(hwnd) = hwnd_of(window) else {
             return;
         };
+
+        // 最小化 / 隐藏到托盘期间窗口不参与合成，改样式没有意义。顺手清掉缓存，
+        // 这样还原或重新 show 之后的第一轮一定会重设 alpha，不会因为缓存命中而漏掉。
+        let inactive = unsafe { IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 };
+        if inactive {
+            *LAST_APPLIED.lock().unwrap() = None;
+            return;
+        }
+
         let want = desired_ex_bits(click_through, alpha);
+        let alpha_b = alpha_byte(alpha);
+        let mut applied = LAST_APPLIED.lock().unwrap();
         unsafe {
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            if (style & EX_STYLE_MASK) != want {
+            let drifted = (style & EX_STYLE_MASK) != want;
+            if drifted {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (style & !EX_STYLE_MASK) | want);
                 // 新加的 WS_EX_LAYERED 必须刷新一次窗口框架才会参与合成，否则 alpha 不生效。
                 SetWindowPos(
@@ -246,7 +270,13 @@ mod win32_pin {
                 );
             }
             if want & WS_EX_LAYERED != 0 {
-                SetLayeredWindowAttributes(hwnd, 0, alpha_byte(alpha), LWA_ALPHA);
+                // 样式位漂移会清掉 alpha，必须补；目标值变了也要重设。其余情况跳过。
+                if drifted || *applied != Some((click_through, alpha_b)) {
+                    SetLayeredWindowAttributes(hwnd, 0, alpha_b, LWA_ALPHA);
+                    *applied = Some((click_through, alpha_b));
+                }
+            } else {
+                *applied = None;
             }
         }
     }
@@ -298,9 +328,13 @@ mod win32_pin {
     }
 }
 
-fn apply_window_state(window: &WebviewWindow, options: WindowPinOptions) {
-    win32_pin::set_topmost(window, options.enabled);
-    win32_pin::set_capture_excluded(window, options.enabled);
+fn apply_window_state(window: &WebviewWindow, options: WindowPinOptions, enabled_changed: bool) {
+    // 置顶与截屏排除只跟 `enabled` 有关。拖透明度滑块时每帧都会调到这里，
+    // 没必要每次都重发 `SetWindowPos` 与 `SetWindowDisplayAffinity`。
+    if enabled_changed {
+        win32_pin::set_topmost(window, options.enabled);
+        win32_pin::set_capture_excluded(window, options.enabled);
+    }
 
     let alpha = if options.enabled { options.opacity } else { MAX_OPACITY };
     // 同步时也要看 Alt：用户正按着 Alt 拖透明度滑块时，跟踪线程认为窗口此刻应当可交互，
@@ -400,13 +434,19 @@ fn ensure_tracker_running(app: &AppHandle) {
 pub fn sync_window_pin(app: AppHandle, options: WindowPinOptions) -> Result<(), String> {
     let options = options.normalized();
     // 只写状态，线程的启停统一交给 `ensure_tracker_running`（它也会处理取消置顶的情况）。
-    state_lock().lock().unwrap().options = options;
+    // 顺便取出上一次的 `enabled`，用来跳过与置顶无关的重复 Win32 调用。
+    let enabled_changed = {
+        let mut st = state_lock().lock().unwrap();
+        let changed = st.options.enabled != options.enabled;
+        st.options = options;
+        changed
+    };
 
     let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
         return Ok(());
     };
 
-    apply_window_state(&window, options);
+    apply_window_state(&window, options, enabled_changed);
     ensure_tracker_running(&app);
     Ok(())
 }
@@ -419,7 +459,9 @@ pub fn reset(app: &AppHandle) {
         st.options = WindowPinOptions::default();
     }
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        apply_window_state(&window, WindowPinOptions::default());
+        // 退出/销毁时必须无条件重发一次置顶与截屏排除，不能依赖「状态没变就跳过」，
+        // 否则会留下一个被排除在截图之外的僵尸窗口。
+        apply_window_state(&window, WindowPinOptions::default(), true);
     }
 }
 

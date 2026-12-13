@@ -488,7 +488,8 @@ export default {
     altTitle: 'Pinned windows click through by default',
     altHintBefore: 'Hold',
     altHintAfter: 'to interact with it temporarily (drag, adjust opacity, unpin). Click-through resumes as soon as you release it.',
-    noPersistHint: 'The pin and opacity are not saved — restarting resets them. The click-through toggle is remembered.',
+    noPersistHint: 'The pin and opacity are not saved — restarting resets them.',
+    clickThroughRemembered: 'The click-through toggle is remembered.',
   },
 
   // Settings

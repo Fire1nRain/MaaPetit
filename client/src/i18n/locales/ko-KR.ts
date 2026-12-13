@@ -488,7 +488,8 @@ export default {
     altTitle: '고정하면 기본적으로 마우스가 통과됩니다',
     altHintBefore: '',
     altHintAfter: '를 누르고 있는 동안만 창을 조작할 수 있습니다(이동, 불투명도 조절, 고정 해제). 놓으면 즉시 마우스 통과로 돌아갑니다.',
-    noPersistHint: '고정 상태와 불투명도는 저장되지 않습니다. 마우스 통과 설정만 기억됩니다.',
+    noPersistHint: '고정 상태와 불투명도는 저장되지 않습니다.',
+    clickThroughRemembered: '마우스 통과 설정만 기억됩니다.',
   },
 
   // 설정

@@ -1702,11 +1702,16 @@ export const useAppStore = create<AppState>()(
         hdrCaptureMode: normalizeHdrCaptureMode(config.settings.hdrCaptureMode),
         hdrBrightness: clampHdrBrightness(config.settings.hdrBrightness),
         fishingOverlay: normalizeFishingOverlaySettings(config.settings.fishingOverlay),
-        windowPin: normalizeWindowPinSettings({
-          // 只有穿透开关会持久化，置顶与透明度每次都从默认值重新开始。
-          clickThrough:
-            config.settings.windowPinClickThrough ?? defaultWindowPinSettings.clickThrough,
-        }),
+        // 置顶与透明度是纯运行期状态，热同步（preserveLocal）时必须沿用本端内存值，
+        // 否则别的端改个无关设置就会把桌面端正在置顶的窗口取消置顶、透明度也被重置。
+        // 冷启动（内存为空）才回落到默认值。
+        windowPin: preserveLocal
+          ? currentState.windowPin
+          : normalizeWindowPinSettings({
+              // 只有穿透开关会持久化，置顶与透明度每次都从默认值重新开始。
+              clickThrough:
+                config.settings.windowPinClickThrough ?? defaultWindowPinSettings.clickThrough,
+            }),
         onboardingCompleted: config.settings.onboardingCompleted ?? false,
         setupVersion: config.settings.setupVersion ?? 0,
         preflightAcks: config.settings.preflightAcks ?? [],
@@ -3074,6 +3079,9 @@ useAppStore.subscribe(
       hdrCaptureMode: state.hdrCaptureMode,
       hdrBrightness: state.hdrBrightness,
       fishingOverlay: state.fishingOverlay,
+      // 置顶与透明度是运行期状态，不参与持久化；只订阅穿透开关这一个布尔值，
+      // 拖动透明度滑块不会触发无谓的防抖保存。
+      windowPinClickThrough: state.windowPin.clickThrough,
       onboardingCompleted: state.onboardingCompleted,
       setupVersion: state.setupVersion,
       preflightAcks: state.preflightAcks,

@@ -488,7 +488,8 @@ export default {
     altTitle: '置頂後視窗預設點擊穿透',
     altHintBefore: '按住',
     altHintAfter: '即可臨時操作視窗（拖動、調不透明度、取消置頂），放開後立刻恢復穿透。',
-    noPersistHint: '置頂與不透明度不會被儲存，重新啟動後恢復；「點擊穿透」開關會被記住。',
+    noPersistHint: '置頂與不透明度不會被儲存，重新啟動後恢復。',
+    clickThroughRemembered: '「點擊穿透」開關會被記住。',
   },
 
   // 設定

@@ -11,17 +11,26 @@ import { SwitchTrack } from '@/components/ui/SwitchTrack';
 /**
  * 状态栏「窗口置顶（Pin）」入口。
  *
- * 置顶后整窗鼠标穿透是固定行为，因此弹层里必须把「按住 Alt 才能操作窗口」写得足够显眼——
- * 这是玩家解除置顶的唯一入口，藏起来等于把人锁在点不动的窗口里。
+ * 置顶且开启「点击穿透」后整窗收不到鼠标事件，因此弹层里必须把「按住 Alt 才能操作窗口」
+ * 写得足够显眼——这是玩家解除穿透的唯一入口，藏起来等于把人锁在点不动的窗口里。
+ *
+ * 穿透与透明度是 Windows 专属能力（Rust 侧 `CLICK_THROUGH_SUPPORTED` 在其它平台为 false），
+ * 非 Windows 后端只保留置顶开关，不渲染用不了的控件。
  */
 export function WindowPinControl() {
   const { t } = useTranslation();
-  const { windowPin, setWindowPin } = useAppStore(
+  const { windowPin, setWindowPin, backendOS } = useAppStore(
     useShallow((state) => ({
       windowPin: state.windowPin,
       setWindowPin: state.setWindowPin,
+      backendOS: state.backendOS,
     })),
   );
+
+  // 后端 OS 未知（纯前端 dev 预览）时回退到浏览器判断，与 ActionItem 保持同一套约定。
+  const isWindowsBackend = backendOS
+    ? backendOS === 'windows'
+    : navigator.userAgent.toLowerCase().includes('win');
 
   const [open, setOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -58,19 +67,24 @@ export function WindowPinControl() {
       if (event.key === 'Escape') setOpen(false);
     };
     const handleResize = () => updatePosition();
+    // 置顶 + 穿透时点击会直接落到下面的游戏，`mousedown` 根本到不了本窗口，
+    // 弹层就会一直浮在屏幕上。窗口失焦是唯一能稳定拿到的信号，靠它自动收起。
+    const handleBlur = () => setOpen(false);
 
     document.addEventListener('mousedown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
     window.addEventListener('resize', handleResize);
+    window.addEventListener('blur', handleBlur);
     return () => {
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('blur', handleBlur);
     };
   }, [open, updatePosition]);
 
   const pinned = windowPin.enabled;
-  const clickThroughActive = pinned && windowPin.clickThrough;
+  const clickThroughActive = pinned && windowPin.clickThrough && isWindowsBackend;
 
   return (
     <>
@@ -118,23 +132,28 @@ export function WindowPinControl() {
 
             <p className="leading-relaxed text-text-muted">{t('windowPin.hint')}</p>
 
-            <div className={clsx('space-y-1', !pinned && 'opacity-50')}>
-              <div className="flex items-center justify-between gap-2">
-                <span>{t('windowPin.clickThrough')}</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={windowPin.clickThrough}
-                  disabled={!pinned}
-                  onClick={() => setWindowPin({ clickThrough: !windowPin.clickThrough })}
-                  className="inline-flex items-center disabled:cursor-not-allowed"
-                  title={t('windowPin.clickThrough')}
-                >
-                  <SwitchTrack checked={windowPin.clickThrough} compact />
-                </button>
+            {isWindowsBackend && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span>{t('windowPin.clickThrough')}</span>
+                  {/* 穿透是持久化偏好，未置顶时也允许提前设置——否则不想开穿透的用户
+                      必须先置顶（窗口立刻点不动）再按住 Alt 一手去关，纯属自找麻烦。 */}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={windowPin.clickThrough}
+                    onClick={() => setWindowPin({ clickThrough: !windowPin.clickThrough })}
+                    className="inline-flex items-center"
+                    title={t('windowPin.clickThrough')}
+                  >
+                    <SwitchTrack checked={windowPin.clickThrough} compact />
+                  </button>
+                </div>
+                <p className="leading-relaxed text-text-muted">
+                  {t('windowPin.clickThroughHint')}
+                </p>
               </div>
-              <p className="leading-relaxed text-text-muted">{t('windowPin.clickThroughHint')}</p>
-            </div>
+            )}
 
             {/* 穿透期间整窗收不到鼠标事件，Alt 是唯一的解除入口，必须一眼能看到。
                 只在穿透真正生效时出现：没置顶或关掉穿透时提示「按住 Alt」反而会误导。 */}
@@ -152,26 +171,31 @@ export function WindowPinControl() {
               </div>
             )}
 
-            <div className={clsx('space-y-1', !pinned && 'opacity-50')}>
-              <div className="flex items-center justify-between">
-                <span>{t('windowPin.opacity')}</span>
-                <span className="font-mono tabular-nums text-text-primary">
-                  {windowPin.opacity}%
-                </span>
+            {isWindowsBackend && (
+              <div className={clsx('space-y-1', !pinned && 'opacity-50')}>
+                <div className="flex items-center justify-between">
+                  <span>{t('windowPin.opacity')}</span>
+                  <span className="font-mono tabular-nums text-text-primary">
+                    {windowPin.opacity}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={40}
+                  max={100}
+                  step={1}
+                  value={windowPin.opacity}
+                  disabled={!pinned}
+                  onChange={(event) => setWindowPin({ opacity: Number(event.target.value) })}
+                  className="w-full accent-[var(--color-accent)] cursor-pointer disabled:cursor-not-allowed"
+                />
               </div>
-              <input
-                type="range"
-                min={40}
-                max={100}
-                step={1}
-                value={windowPin.opacity}
-                disabled={!pinned}
-                onChange={(event) => setWindowPin({ opacity: Number(event.target.value) })}
-                className="w-full accent-[var(--color-accent)] cursor-pointer disabled:cursor-not-allowed"
-              />
-            </div>
+            )}
 
-            <p className="leading-relaxed text-text-muted">{t('windowPin.noPersistHint')}</p>
+            <p className="leading-relaxed text-text-muted">
+              {t('windowPin.noPersistHint')}
+              {isWindowsBackend && ` ${t('windowPin.clickThroughRemembered')}`}
+            </p>
           </div>
         </ModalPortal>
       )}

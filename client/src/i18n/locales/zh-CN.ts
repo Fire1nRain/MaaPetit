@@ -488,7 +488,8 @@ export default {
     altTitle: '置顶后窗口默认点击穿透',
     altHintBefore: '按住',
     altHintAfter: '即可临时操作窗口（拖动、调透明度、取消置顶），松开后立刻恢复穿透。',
-    noPersistHint: '置顶与透明度不会被保存，重启后恢复；「点击穿透」开关会被记住。',
+    noPersistHint: '置顶与透明度不会被保存，重启后恢复。',
+    clickThroughRemembered: '「点击穿透」开关会被记住。',
   },
 
   // 设置
