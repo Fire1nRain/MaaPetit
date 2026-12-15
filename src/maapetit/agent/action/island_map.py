@@ -27,6 +27,7 @@ from maapetit.agent.img_types import Frame, MaskBool, U8Array
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.diagnostics import diagnostic_image
+from maapetit.agent.game_view import click_hud, horizontal_scale_of, hud_roi
 from maapetit.agent.navigation.models import GameWindowClosed
 from maapetit.agent.task_control import TaskStopped
 from maapetit.agent.navigation.island_cache import (
@@ -112,13 +113,14 @@ def _same_planet_dir(island_id: str, planet_name: str | None) -> bool:
     return same_planet_name(prefix, planet_name)
 
 
-def read_planet_name(runtime: Any, map_frame: Frame | None) -> str:
+def read_planet_name(runtime: Any, map_frame: Frame | None, *, horizontal_scale: float | None = None) -> str:
     """OCR `M` 地图左上角星球名；识别失败回退 `"home"`。"""
     ocr_fn = getattr(runtime, "ocr", None)
     if map_frame is None or not callable(ocr_fn):
         return "home"
+    hs = horizontal_scale_of(runtime) if horizontal_scale is None else float(horizontal_scale)
     try:
-        hits = ocr_fn(roi=PLANET_NAME_ROI, frame=map_frame) or ()
+        hits = ocr_fn(roi=hud_roi(PLANET_NAME_ROI, hs), frame=map_frame) or ()
     except (TaskStopped, GameWindowClosed):
         raise
     except Exception:
@@ -160,12 +162,12 @@ def _read_self_name(runtime: Any, frame: Frame, pose: PlayerArrowPose | None) ->
 
 def _zoom_out_to_min(runtime: Any, initial_frame: Frame, session: MapViewSession) -> Frame | None:
     click_fn = getattr(runtime, "click", None)
-    if not callable(click_fn):
+    if not callable(click_fn) and not callable(getattr(runtime, "click_hud", None)):
         return initial_frame
     for _ in range(2):
         if runtime.stopped:
             return None
-        click_fn(MAP_ZOOM_OUT_PT[0], MAP_ZOOM_OUT_PT[1], post_delay=ZOOM_CLICK_POST_DELAY)
+        click_hud(runtime, MAP_ZOOM_OUT_PT[0], MAP_ZOOM_OUT_PT[1], post_delay=ZOOM_CLICK_POST_DELAY)
     nxt = wait_zoom_settle(runtime)
     return nxt if (nxt is not None and session.is_visible(nxt, runtime=runtime)) else initial_frame
 
@@ -707,11 +709,12 @@ def run_island_map_init(
     try:
         with session.open(runtime) as open_frame:
             if open_frame is None or runtime.stopped:
-                if is_star_sea_island(runtime.capture()):
+                if is_star_sea_island(runtime.capture(), horizontal_scale=horizontal_scale_of(runtime)):
                     runtime.log("当前位于星海航行岛，暂不支持全岛地图初始化（仅支持家园岛/好友岛）。")
                     return IslandMapTaskResult(succeeded=False, reason="star_sea_unsupported")
                 runtime.log("未能打开 M 大地图，岛屿地图初始化中止。")
                 return IslandMapTaskResult(succeeded=False, reason="map_open_failed")
+            pano_cache.bind_horizontal_scale(horizontal_scale_of(runtime))
             planet_name = read_planet_name(runtime, open_frame)
             center_frame = _zoom_out_to_min(runtime, open_frame, session)
             if center_frame is None:
@@ -751,7 +754,11 @@ def run_island_map_init(
                 self_name = _clean_player_name_token(det_pose.discovered_name, planet_name=planet_name)
             if not self_name:
                 self_name = _clean_player_name_token(
-                    _read_self_name(runtime, center_frame, detect_map_player_pose(center_frame)), planet_name=planet_name,
+                    _read_self_name(
+                        runtime, center_frame,
+                        detect_map_player_pose(center_frame, horizontal_scale=horizontal_scale_of(runtime)),
+                    ),
+                    planet_name=planet_name,
                 )
             if det_pose is not None and det_pose.pano_xy is not None:
                 start_pose_pano = (det_pose.pano_xy, det_pose.yaw_deg, bool(det_pose.yaw_known))
@@ -925,11 +932,12 @@ def run_island_map_update(
     try:
         with session.open(runtime) as open_frame:
             if open_frame is None or runtime.stopped:
-                if is_star_sea_island(runtime.capture()):
+                if is_star_sea_island(runtime.capture(), horizontal_scale=horizontal_scale_of(runtime)):
                     runtime.log("当前位于星海航行岛，暂不支持岛屿地图更新。")
                     return IslandMapTaskResult(succeeded=False, reason="star_sea_unsupported")
                 runtime.log("未能打开 M 大地图，岛屿地图更新中止。")
                 return IslandMapTaskResult(succeeded=False, reason="map_open_failed")
+            pano_cache.bind_horizontal_scale(horizontal_scale_of(runtime))
             planet_name = read_planet_name(runtime, open_frame)
             center_frame = _zoom_out_to_min(runtime, open_frame, session)
             if center_frame is None:

@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 
 from maapetit.agent.img_types import Frame
+from maapetit.agent.game_view import horizontal_scale_of
 from maapetit.agent.task_control import TaskStopped
 from .coordinates import IslandCoordinateMapper
 from .flat_map import _fit_axis_lattice, _prominent_peaks, estimate_translation
@@ -148,7 +149,7 @@ def _safe_swipe_bounds(frame_w: int, frame_h: int) -> tuple[int, int, int, int]:
 
 def _drag_content(
     runtime: Any, frame_w: int, frame_h: int, content_dx: float, content_dy: float,
-    *, duration_ms: int = 280, post_delay: float = 0.20,
+    *, duration_ms: int = 280, post_delay: float = 0.20, horizontal_scale: float = 1.0,
 ) -> bool:
     """按目标地图内容位移 `(content_dx, content_dy)` 在安全区内执行鼠标拖拽（无 `swipe` 时回退平移）。"""
     sx0, sy0, sx1, sy1 = _safe_swipe_bounds(frame_w, frame_h)
@@ -167,10 +168,12 @@ def _drag_content(
         swipe_fn(nx1, ny1, nx2, ny2, duration_ms=int(duration_ms), post_delay=float(post_delay))
         return True
     if abs(dx) >= abs(dy) and abs(dx) >= 4.0:
-        _pan_map(runtime, "west" if dx > 0.0 else "east", max(60, min(420, int(round(abs(dx) * 0.8)))))
+        _pan_map(runtime, "west" if dx > 0.0 else "east", max(60, min(420, int(round(abs(dx) * 0.8)))),
+                 horizontal_scale=horizontal_scale)
         return True
     if abs(dy) >= 4.0:
-        _pan_map(runtime, "north" if dy > 0.0 else "south", max(60, min(420, int(round(abs(dy) * 0.8)))))
+        _pan_map(runtime, "north" if dy > 0.0 else "south", max(60, min(420, int(round(abs(dy) * 0.8)))),
+                 horizontal_scale=horizontal_scale)
         return True
     return False
 
@@ -200,6 +203,7 @@ def slide_to_map_edge(
     edge_stop_px: float = 4.0,
     settle_s: float = 0.16,
     period_min: float | None = None,
+    horizontal_scale: float = 1.0,
 ) -> AxisSlideResult:
     """沿单轴持续拖拽 M 地图直至连续 2 步位移停滞，累加精确 2D 内容位移并收集绿线周期。"""
     curr = start_frame
@@ -220,7 +224,10 @@ def slide_to_map_edge(
     for _ in range(max(1, int(max_steps))):
         if getattr(runtime, "stopped", False):
             break
-        if not _drag_content(runtime, w, h, drag_dx, drag_dy, duration_ms=260, post_delay=settle_s):
+        if not _drag_content(
+            runtime, w, h, drag_dx, drag_dy, duration_ms=260, post_delay=settle_s,
+            horizontal_scale=horizontal_scale,
+        ):
             break
         steps += 1
         nxt = runtime.capture()
@@ -345,14 +352,18 @@ class AxisIntersectionCalibrator:
         self.settle_s = float(settle_s)
 
     def _detect_player(
-        self, frame: Frame, *, target_name: str | None = None,
+        self, frame: Frame, *, target_name: str | None = None, horizontal_scale: float = 1.0,
     ) -> tuple[MapPlayerLocateFrameResult, MapPlayerDetection | None]:
-        res = locate_map_player(frame, target_name=target_name, enable_global_fallback=True)
+        res = locate_map_player(
+            frame, target_name=target_name, enable_global_fallback=True,
+            horizontal_scale=horizontal_scale,
+        )
         return (res, res.primary)
 
     def _center_player_with_mouse(
         self, runtime: Any, frame: Frame, *, target_name: str | None,
         tol_px: float, max_steps: int, allow_offscreen: bool, damping: float = 1.0,
+        horizontal_scale: float = 1.0,
     ) -> tuple[Frame, MapPlayerDetection | None, tuple[float, float], int]:
         """用鼠标拖拽将识别到的角色对准屏幕中心，返回 `(best_frame, best_det, (res_x, res_y), drags)`。"""
         curr = frame
@@ -363,13 +374,18 @@ class AxisIntersectionCalibrator:
             for _ in range(self.max_offscreen_steps):
                 if getattr(runtime, "stopped", False):
                     break
-                res, det = self._detect_player(curr, target_name=target_name)
+                res, det = self._detect_player(
+                    curr, target_name=target_name, horizontal_scale=horizontal_scale,
+                )
                 if res.state == MapPlayerLocateState.IN_VIEW and det is not None:
                     break
                 if res.state == MapPlayerLocateState.OFF_SCREEN and det is not None and det.white_arrow is not None:
                     vx, vy = det.white_arrow.direction_vec
                     scale = max(abs(vx), abs(vy), 1e-6)
-                    _drag_content(runtime, w, h, -(vx / scale) * 320.0, -(vy / scale) * 200.0, post_delay=self.settle_s)
+                    _drag_content(
+                        runtime, w, h, -(vx / scale) * 320.0, -(vy / scale) * 200.0,
+                        post_delay=self.settle_s, horizontal_scale=horizontal_scale,
+                    )
                     drags += 1
                     nxt = runtime.capture()
                     if nxt is not None and getattr(nxt, "size", 0) > 0:
@@ -387,7 +403,9 @@ class AxisIntersectionCalibrator:
         for _ in range(max_steps + 1):
             if getattr(runtime, "stopped", False):
                 break
-            res, det = self._detect_player(curr, target_name=target_name)
+            res, det = self._detect_player(
+                curr, target_name=target_name, horizontal_scale=horizontal_scale,
+            )
             if res.state != MapPlayerLocateState.IN_VIEW or det is None:
                 break
             h, w = int(curr.shape[0]), int(curr.shape[1])
@@ -404,7 +422,10 @@ class AxisIntersectionCalibrator:
                 gain = max(0.35, gain * 0.55)
             prev_err_vec = (ex, ey)
             cmd_dx, cmd_dy = -ex * gain, -ey * gain
-            if not _drag_content(runtime, w, h, cmd_dx, cmd_dy, post_delay=self.settle_s):
+            if not _drag_content(
+                runtime, w, h, cmd_dx, cmd_dy, post_delay=self.settle_s,
+                horizontal_scale=horizontal_scale,
+            ):
                 break
             drags += 1
             nxt = runtime.capture()
@@ -451,6 +472,7 @@ class AxisIntersectionCalibrator:
             mapper = IslandCoordinateMapper(island_id=island_id, planet_name=island_id)
         world_grid = mapper.world_grid
 
+        hs = horizontal_scale_of(runtime)
         opened_here = False
         if ensure_map_open:
             frame0 = runtime.capture()
@@ -467,6 +489,7 @@ class AxisIntersectionCalibrator:
             _, coarse_det, _, coarse_drags = self._center_player_with_mouse(
                 runtime, frame_open, target_name=target_name, tol_px=self.coarse_center_tol_px,
                 max_steps=self.max_coarse_steps, allow_offscreen=True, damping=1.0,
+                horizontal_scale=hs,
             )
             if coarse_det is None:
                 return None
@@ -480,6 +503,7 @@ class AxisIntersectionCalibrator:
             aligned_frame, aligned_det, (res_x_px, res_y_px), fine_drags = self._center_player_with_mouse(
                 runtime, zoomed_frame, target_name=target_name, tol_px=self.fine_center_tol_px,
                 max_steps=self.max_fine_steps, allow_offscreen=False, damping=0.85,
+                horizontal_scale=hs,
             )
             if aligned_det is None:
                 aligned_det, res_x_px, res_y_px = coarse_det, 0.0, 0.0
@@ -493,6 +517,7 @@ class AxisIntersectionCalibrator:
             v_slide = slide_to_map_edge(
                 runtime, aligned_frame, v_dir, max_steps=self.max_edge_steps,
                 edge_stop_px=self.edge_stop_px, settle_s=self.settle_s, period_min=period_min,
+                horizontal_scale=hs,
             )
             if not v_slide.reached_edge:
                 if callable(log_fn := getattr(runtime, "log", None)):
@@ -506,6 +531,7 @@ class AxisIntersectionCalibrator:
             h_slide = slide_to_map_edge(
                 runtime, v_slide.last_frame, h_dir, max_steps=self.max_edge_steps,
                 edge_stop_px=self.edge_stop_px, settle_s=self.settle_s, period_min=period_min,
+                horizontal_scale=hs,
             )
             if not h_slide.reached_edge:
                 if callable(log_fn := getattr(runtime, "log", None)):

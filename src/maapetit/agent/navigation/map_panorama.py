@@ -40,6 +40,14 @@ from ._panorama_reg import (
     estimate_vignette_ratio,
 )
 
+from maapetit.agent.game_view import (
+    click_hud,
+    desquash_frame,
+    horizontal_scale_of,
+    hud_x,
+    natural_viewport_roi,
+)
+
 PANO_VIEWPORT_ROI: tuple[int, int, int, int] = (90, 72, 1120, 398)
 PANO_SCHEMA_VERSION: int = 1
 MAP_ZOOM_OUT_PT: tuple[int, int] = (47, 439)
@@ -114,7 +122,9 @@ class IslandPanoramaCache:
         self.png_path = self.cache_dir / f"{config.cache_stem}.png"
         self.meta_path = self.cache_dir / f"{config.cache_stem}.json"
         rx, ry, rw, rh = config.viewport_roi if viewport_roi is None else viewport_roi
-        self.viewport_roi = (int(rx), int(ry), int(rw), int(rh))
+        self._ref_viewport_roi = (int(rx), int(ry), int(rw), int(rh))
+        self.viewport_roi = self._ref_viewport_roi
+        self.horizontal_scale = 1.0
         self.scale = float(max(0.2, min(1.0, config.scale if scale is None else scale)))
         self.pano_bgr: Frame | None = None
         self.pano_gray: Frame | None = None
@@ -170,13 +180,44 @@ class IslandPanoramaCache:
             and float(self.meta.get("east_x", 0.0)) > float(self.meta.get("west_x", 0.0)) + 10.0
         )
 
-    def crop_map_strip(self, bgr: Frame) -> Frame:
-        """归一化至 1280×720 并裁出避开固定 UI 的纯地图视口。"""
+    def bind_horizontal_scale(self, horizontal_scale: float) -> None:
+        """Bind the current capture's ultrawide squeeze so crops/matches share one geometry."""
+        scale = min(1.0, max(0.4, float(horizontal_scale)))
+        self.horizontal_scale = scale
+        self.viewport_roi = natural_viewport_roi(self._ref_viewport_roi, scale)
+
+    def restore_geometry(self, meta: dict[str, Any] | None) -> None:
+        """从落盘 meta 恢复超宽屏几何（压缩系数与参考视口 ROI），供离线加载/内存重建使用。"""
+        md = meta if isinstance(meta, dict) else {}
+        try:
+            saved_hs = float(md.get("capture_horizontal_scale") or 1.0)
+        except (TypeError, ValueError):
+            saved_hs = 1.0
+        self.horizontal_scale = min(1.0, max(0.4, saved_hs))
+        ref = md.get("viewport_roi_ref")
+        if not (isinstance(ref, (list, tuple)) and len(ref) == 4):
+            ref = md.get("viewport_roi")
+        if isinstance(ref, (list, tuple)) and len(ref) == 4:
+            self._ref_viewport_roi = (int(ref[0]), int(ref[1]), int(ref[2]), int(ref[3]))
+        self.viewport_roi = natural_viewport_roi(self._ref_viewport_roi, self.horizontal_scale)
+
+    def crop_map_strip(self, bgr: Frame, *, horizontal_scale: float | None = None) -> Frame:
+        """归一化至 1280×720 并裁出避开固定 UI 的纯地图视口。
+
+        21:9 归一化帧把地图视口横向压扁；先还原到自然比例（1px=1 参考像素），再按
+        「贴左右屏边」的视口锚点裁切，得到与 16:9 同像素尺度的地图条带。
+        """
+        hs = self.horizontal_scale if horizontal_scale is None else float(horizontal_scale)
         h, w = bgr.shape[:2]
         img = bgr if (w == 1280 and h == 720) else cv2.resize(bgr, (1280, 720), interpolation=cv2.INTER_AREA)
-        rx, ry, rw, rh = self.viewport_roi
-        x0, y0 = max(0, min(1279, rx)), max(0, min(719, ry))
-        return img[y0 : max(y0 + 1, min(720, y0 + rh)), x0 : max(x0 + 1, min(1280, x0 + rw))]
+        if hs < 0.999:
+            img = desquash_frame(img, hs)
+            rx, ry, rw, rh = natural_viewport_roi(self._ref_viewport_roi, hs, width=img.shape[1])
+        else:
+            rx, ry, rw, rh = self._ref_viewport_roi
+        fh, fw = img.shape[:2]
+        x0, y0 = max(0, min(fw - 1, rx)), max(0, min(fh - 1, ry))
+        return img[y0 : max(y0 + 1, min(fh, y0 + rh)), x0 : max(x0 + 1, min(fw, x0 + rw))]
 
     @overload
     @staticmethod
@@ -323,6 +364,8 @@ class IslandPanoramaCache:
             "version": PANO_SCHEMA_VERSION, "coord_frame": "north_up_pano_px",
             "origin_px": [round(float(-min_x), 2) + 0.0, round(float(-min_y), 2) + 0.0],
             "viewport_roi": list(self.viewport_roi), "scale": self.scale,
+            "viewport_roi_ref": list(self._ref_viewport_roi),
+            "capture_horizontal_scale": round(float(self.horizontal_scale), 4),
             "tile_w": int(tw), "tile_h": int(th), "canvas_w": int(cw), "canvas_h": int(ch),
             "west_x": round(float(west_x), 2), "east_x": round(float(east_x), 2),
             "pier_x": round(float(pier_x), 2) if pier_x is not None else None,
@@ -379,9 +422,7 @@ class IslandPanoramaCache:
             img = cv2.imdecode(np.frombuffer(self.png_path.read_bytes(), dtype=np.uint8), cv2.IMREAD_COLOR)
             if img is None or img.size == 0:
                 return False
-            roi = md.get("viewport_roi")
-            if isinstance(roi, list) and len(roi) == 4:
-                self.viewport_roi = (int(roi[0]), int(roi[1]), int(roi[2]), int(roi[3]))
+            self.restore_geometry(md)
             self.scale = float(md.get("scale", self.scale))
             self._set_pano_images(img)
             self.meta = md
@@ -582,6 +623,12 @@ class IslandPanoramaCache:
         if abs(delta_pano) <= tile_w * 0.34:
             return None
         delta_screen = int(max(-760, min(760, round(delta_pano / max(0.2, self.scale)))))
+        hs = self.horizontal_scale
+        if hs < 0.999:
+            delta_screen = int(round(delta_screen * hs))
+            x_hi = int(round(640 + 380 * hs))
+            x_lo = int(round(640 - 380 * hs))
+            return (x_hi, 290, max(x_lo, x_hi - delta_screen), 290) if delta_screen > 0 else (x_lo, 290, min(x_hi, x_lo - delta_screen), 290)
         return (1020, 290, max(220, 1020 - delta_screen), 290) if delta_screen > 0 else (260, 290, min(1060, 260 - delta_screen), 290)
 
     @staticmethod
@@ -600,6 +647,7 @@ class IslandPanoramaCache:
         lead = target[0]
         h, w = map_frame.shape[:2]
         sx, sy = 1280.0 / float(max(1, w)), 720.0 / float(max(1, h))
+        hs = horizontal_scale_of(runtime)
         roi = (0, 55, 1280, 445) if allow_vertical else (0, 80, 1280, 410)
         try:
             hits = ocr_fn(roi=roi, frame=map_frame) or ()
@@ -615,9 +663,9 @@ class IslandPanoramaCache:
             if pt is None:
                 continue
             cx, cy = float(pt[0] * sx), float(pt[1] * sy)
-            if cx <= 72.0:
+            if cx <= float(hud_x(72, hs)):
                 return "west"
-            if cx >= 1208.0:
+            if cx >= float(hud_x(1208, hs)):
                 return "east"
             if allow_vertical:
                 if cy <= 96.0 or (cy <= 112.0 and any(ch in txt for ch in ("▲", "△", "↑"))):
@@ -645,6 +693,18 @@ class IslandPanoramaCache:
             return MapPose(x=round(px, 2), y=round(py, 2), t=self.pano_x_to_t(px), zone=self.config.zone, confidence=float(conf), mode=mode_hint)
         return MapPose(zone=self.config.zone, confidence=float(conf), offscreen_dir=off_dir, mode="pano")
 
+    @staticmethod
+    def _scale_swipe_x(coords: tuple[int, int, int, int], horizontal_scale: float) -> tuple[int, int, int, int]:
+        """Scale a reference-x swipe into the squeezed normalized frame around the centre x=640."""
+        scale = min(1.0, max(0.4, float(horizontal_scale)))
+        if scale >= 0.999:
+            return coords
+        x1, y1, x2, y2 = coords
+        return (
+            int(round(640 + (x1 - 640) * scale)), y1,
+            int(round(640 + (x2 - 640) * scale)), y2,
+        )
+
     def _is_strip_unchanged(self, a: Frame, b: Frame) -> bool:
         ga, gb = _to_gray(self.crop_map_strip(a)), _to_gray(self.crop_map_strip(b))
         if float(np.mean(cv2.absdiff(ga, gb))) < 1.5:
@@ -661,12 +721,12 @@ class IslandPanoramaCache:
         return _ncc_2d(pa_in, pb_in) >= self.config.zero_ncc_dup_thresh
 
     def _maybe_zoom_out(self, runtime: Any, cur: Frame, still_open: Callable[[Frame], bool], normalize_zoom: bool) -> Frame | None:
-        if not normalize_zoom or not callable(click_fn := getattr(runtime, "click", None)):
+        if not normalize_zoom or not callable(getattr(runtime, "click", None)):
             return cur
         for _ in range(2):
             if runtime.stopped:
                 return None
-            click_fn(MAP_ZOOM_OUT_PT[0], MAP_ZOOM_OUT_PT[1], post_delay=0.22)
+            click_hud(runtime, MAP_ZOOM_OUT_PT[0], MAP_ZOOM_OUT_PT[1], post_delay=0.22)
         nxt = runtime.capture()
         return nxt if still_open(nxt) else cur
 
@@ -690,6 +750,8 @@ class IslandPanoramaCache:
         """在已打开的 `M` 地图上执行下拉南海岸 + 西→东步进扫图（注入 `(+1, 0)` 先验），拼接并落盘。"""
         if not callable(getattr(runtime, "swipe", None)) or initial_frame is None or runtime.stopped:
             return False
+        self.bind_horizontal_scale(horizontal_scale_of(runtime))
+        hs = self.horizontal_scale
         still_open = (lambda _fr: True) if is_map_visible_fn is None else (lambda fr: bool(is_map_visible_fn(fr)))
         cur = self._maybe_zoom_out(runtime, initial_frame, still_open, normalize_zoom)
         if cur is None:
@@ -697,15 +759,16 @@ class IslandPanoramaCache:
         cur = self._swipe_to_edge(runtime, cur, (640, 480, 640, 110), 2, still_open)
         if cur is None:
             return False
-        cur = self._swipe_to_edge(runtime, cur, (260, 290, 980, 290), 3, still_open)
+        cur = self._swipe_to_edge(runtime, cur, self._scale_swipe_x((260, 290, 980, 290), hs), 3, still_open)
         if cur is None:
             return False
 
         tiles, signs = [cur], []
+        step_swipe = self._scale_swipe_x((960, 290, 380, 290), hs)
         for _ in range(5):
             if runtime.stopped:
                 break
-            runtime.swipe(960, 290, 380, 290, duration_ms=320, post_delay=0.28)
+            runtime.swipe(*step_swipe, duration_ms=320, post_delay=0.28)
             nxt = runtime.capture()
             if not still_open(nxt) or self._is_strip_unchanged(cur, nxt):
                 break
@@ -733,17 +796,22 @@ class IslandPanoramaCache:
         """多行蛇形 2D 全岛全景拖扫拼接（居中保守步长 + 2D 多父节点图配准；`auto_expand=True` 扫至四边见海或尽头）。"""
         if not callable(getattr(runtime, "swipe", None)) or initial_frame is None or runtime.stopped or rows < 1 or cols < 1:
             return False
+        self.bind_horizontal_scale(horizontal_scale_of(runtime))
+        hs = self.horizontal_scale
         still_open = (lambda _fr: True) if is_map_visible_fn is None else (lambda fr: bool(is_map_visible_fn(fr)))
         cur = self._maybe_zoom_out(runtime, initial_frame, still_open, normalize_zoom)
         if cur is None:
             return False
         if anchor_nw:
             for coords in ((640, 140, 640, 440), (260, 290, 980, 290)):
-                cur = self._swipe_to_edge(runtime, cur, coords, 3, still_open)
+                cur = self._swipe_to_edge(runtime, cur, self._scale_swipe_x(coords, hs), 3, still_open)
                 if cur is None:
                     return False
 
         half_h, half_v = max(40, min(420, int(h_swipe_px) // 2)), max(30, min(180, int(v_swipe_px) // 2))
+        if hs < 0.999:
+            # 归一化帧横向压缩 hs：参考像素位移不变需把水平拖拽步长同步乘 hs。
+            half_h = max(20, int(round(half_h * hs)))
         if auto_expand:
             tiles, signs, grid_coords, eff_rows, eff_cols, expanded, south_reason = sweep_2d_grid_adaptive(
                 runtime, cur, rows=rows, cols=cols, anchor_nw=anchor_nw, half_h=half_h, half_v=half_v,
@@ -786,6 +854,8 @@ class IslandPanoramaCache:
             "layout": "2d_grid", "grid_rows": eff_rows, "grid_cols": eff_cols,
             "expanded_tiles": expanded, "border_land_ratios": border_ratios, "south_stop_reason": south_reason,
         }
+        if hs < 0.999:
+            extra["capture_horizontal_scale"] = round(hs, 4)
         if callable(log_fn := getattr(runtime, "log", None)):
             log_fn(f"已扫完 {len(tiles)} 块（{eff_rows}×{eff_cols}），正在拼接全岛全景，请稍候…")
         pano, meta = self.stitch_tiles(

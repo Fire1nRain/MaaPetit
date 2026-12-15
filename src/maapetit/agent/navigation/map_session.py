@@ -16,6 +16,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from maapetit.agent.game_view import click_hud, click_natural, horizontal_scale_of, panel_roi
 from maapetit.agent.img_types import Frame
 from maapetit.agent.task_control import TaskStopped
 
@@ -47,6 +48,15 @@ _DIALOGUE_BUBBLE_ROI = (360, 535, 560, 145)
 _SLOT_NAME_SKIP_KEYWORDS = ("亲密度", "每日", "寻找", "取消", "等级")
 
 
+def _left_scaled_roi(roi: tuple[int, int, int, int], horizontal_scale: float) -> tuple[int, int, int, int]:
+    """Map a left-anchored 1280x720 ROI into the squeezed normalized frame."""
+    scale = min(1.0, max(0.4, float(horizontal_scale)))
+    x, y, w, h = roi
+    left = int(round(x * scale))
+    right = max(left + 1, int(round((x + w) * scale)))
+    return (left, y, right - left, h)
+
+
 def is_map_overlay_frame(bgr: Frame) -> bool:
     """判断画面是否为打开的大地图（M）界面，避免把大地图底图或外海误当 3D 场景。
 
@@ -58,7 +68,9 @@ def is_map_overlay_frame(bgr: Frame) -> bool:
         return False
     fh, fw = bgr.shape[:2]
     y0, y1 = int(fh * 0.91), max(int(fh * 0.91) + 1, int(fh * 0.98))
-    x0, x1 = int(fw * 0.08), max(int(fw * 0.08) + 1, int(fw * 0.85))
+    # 21:9 下底栏按左/右/居中三种锚点落在不同横向位置，取三者交集（画面中央 37%..63%）即可
+    # 稳定采到底栏纯灰条，同时 16:9 下仍完全落在底栏内部。
+    x0, x1 = int(fw * 0.37), max(int(fw * 0.37) + 1, int(fw * 0.63))
     bar = bgr[y0:y1, x0:x1]
     if bar.size == 0:
         return False
@@ -157,11 +169,11 @@ def _default_match_template(
     return (rx + int(max_loc[0]) + tw // 2, ry + int(max_loc[1]) + th // 2, float(max_val))
 
 
-def _default_is_dialogue_open(frame: Frame | None) -> bool:
+def _default_is_dialogue_open(frame: Frame | None, *, horizontal_scale: float = 1.0) -> bool:
     """快速暖米色对话气泡检测（与 `beacon_nav._is_dialogue_open` 保持一致）。"""
     if frame is None:
         return False
-    rx, ry, rw, rh = _DIALOGUE_BUBBLE_ROI
+    rx, ry, rw, rh = panel_roi(_DIALOGUE_BUBBLE_ROI, horizontal_scale)
     roi = frame[ry : ry + rh, rx : rx + rw]
     if roi.size == 0:
         return False
@@ -228,10 +240,16 @@ def is_map_blocking(
     return True
 
 
-def slot_has_portrait(frame: Frame, cx: int, cy: int = MAP_PORTRAIT_Y) -> bool:
-    """判断地图底栏指定槽位是否包含头像，而非纯色底栏背景。"""
-    bg = frame[675:705, 860:1040].mean(axis=(0, 1))
-    patch = frame[cy - 22 : cy + 22, cx - 22 : cx + 22]
+def slot_has_portrait(
+    frame: Frame, cx: int, cy: int = MAP_PORTRAIT_Y, *, horizontal_scale: float = 1.0,
+) -> bool:
+    """判断地图底栏指定槽位是否包含头像，而非纯色底栏背景（21:9 下底栏左锚定）。"""
+    scale = min(1.0, max(0.4, float(horizontal_scale)))
+    half = max(8, int(round(22 * scale)))
+    bg_x0, bg_x1 = int(round(860 * scale)), max(int(round(860 * scale)) + 1, int(round(1040 * scale)))
+    sx = int(round(cx * scale))
+    bg = frame[675:705, bg_x0:bg_x1].mean(axis=(0, 1))
+    patch = frame[cy - half : cy + half, sx - half : sx + half]
     if patch.size == 0:
         return False
     diff = np.linalg.norm(patch.astype(np.float32) - bg, axis=2)
@@ -283,7 +301,12 @@ def open_map(
 ) -> bool:
     """确保星球大地图打开（最多 4 试：前 2 次 `VK_M`，后 2 次 `ESC`+点「地图」兜底）。"""
     open_chk = is_map_open if is_map_open_fn is None else is_map_open_fn
-    dlg_chk = _default_is_dialogue_open if is_dialogue_open_fn is None else is_dialogue_open_fn
+    hs = horizontal_scale_of(runtime)
+    dlg_chk = (
+        (lambda fr: _default_is_dialogue_open(fr, horizontal_scale=hs))
+        if is_dialogue_open_fn is None
+        else is_dialogue_open_fn
+    )
     for attempt in range(4):
         if runtime.stopped:
             return False
@@ -342,7 +365,7 @@ def close_map_safe(
                     return False
                 if not ocr_still_open:
                     return True
-                runtime.click(MAP_CLOSE_PT[0], MAP_CLOSE_PT[1], post_delay=c_delay)
+                click_hud(runtime, MAP_CLOSE_PT[0], MAP_CLOSE_PT[1], post_delay=c_delay)
                 if runtime.stopped:
                     return False
                 chk = runtime.capture()
@@ -365,7 +388,7 @@ def close_map_safe(
             return False
         if not open_chk(runtime, runtime.capture()):
             return True
-        runtime.click(MAP_CLOSE_PT[0], MAP_CLOSE_PT[1], post_delay=c_delay)
+        click_hud(runtime, MAP_CLOSE_PT[0], MAP_CLOSE_PT[1], post_delay=c_delay)
     return not bool(open_chk(runtime, runtime.capture()))
 
 
@@ -397,7 +420,7 @@ def ensure_map_closed_if_overlay(
             else open_chk(runtime, after_m)
         )
         if still_open:
-            runtime.click(MAP_CLOSE_PT[0], MAP_CLOSE_PT[1], post_delay=click_delay)
+            click_hud(runtime, MAP_CLOSE_PT[0], MAP_CLOSE_PT[1], post_delay=click_delay)
     return True
 
 
@@ -478,7 +501,12 @@ def start_map_tracking(
         else already_tracking_fn
     )
     opener = (lambda rt: open_map(rt, is_map_open_fn=open_chk)) if open_map_fn is None else open_map_fn
-    portrait_chk = slot_has_portrait if slot_has_portrait_fn is None else slot_has_portrait_fn
+    hs = horizontal_scale_of(runtime)
+    portrait_chk = (
+        (lambda fr, x: slot_has_portrait(fr, x, horizontal_scale=hs))
+        if slot_has_portrait_fn is None
+        else slot_has_portrait_fn
+    )
     tpl_map = MAP_NPC_TEMPLATES if npc_templates is None else npc_templates
 
     initial = runtime.capture()
@@ -500,9 +528,13 @@ def start_map_tracking(
         loader = _default_load_bgr if load_bgr_fn is None else load_bgr_fn
         matcher = _default_match_template if match_template_fn is None else match_template_fn
         tpl = loader(tpl_rel)
-        hit = matcher(frame, tpl, MAP_PORTRAITS_ROI, threshold=0.80)
+        # 21:9 下头像栏左锚定：把参考 ROI 与模板按横向压缩比映射后再匹配。
+        hit = matcher(
+            frame, tpl, MAP_PORTRAITS_ROI if hs >= 0.999 else _left_scaled_roi(MAP_PORTRAITS_ROI, hs),
+            threshold=0.80,
+        )
         if hit is not None:
-            runtime.click(hit[0], hit[1], post_delay=0.6)
+            click_natural(runtime, hit[0], hit[1], post_delay=0.6)
             check = runtime.capture()
             if (
                 runtime.find_text(names, roi=MAP_SELECTED_NAME_ROI, frame=check) is not None
@@ -517,7 +549,7 @@ def start_map_tracking(
                 return False
             if not portrait_chk(frame, sx):
                 continue
-            runtime.click(sx, MAP_PORTRAIT_Y, post_delay=0.45)
+            click_natural(runtime, sx, MAP_PORTRAIT_Y, post_delay=0.45)
             check = runtime.capture()
             if runtime.find_text(names, roi=MAP_SELECTED_NAME_ROI, frame=check) is not None:
                 selected = True
@@ -528,7 +560,7 @@ def start_map_tracking(
         if prefer_vk_m_close:
             close_map_safe(runtime, prefer_vk_m=True, is_map_open_fn=open_chk, overlay_fn=overlay_fn)
         else:
-            runtime.click(MAP_CLOSE_PT[0], MAP_CLOSE_PT[1], post_delay=0.6)
+            click_hud(runtime, MAP_CLOSE_PT[0], MAP_CLOSE_PT[1], post_delay=0.6)
         return False
 
     # 若目标已在追踪中，按钮文字为「取消寻找」——严禁误点取消。
@@ -543,7 +575,7 @@ def start_map_tracking(
             )
             is None
         ):
-            runtime.click(MAP_TRACK_BTN_FALLBACK[0], MAP_TRACK_BTN_FALLBACK[1], post_delay=0.9)
+            click_hud(runtime, MAP_TRACK_BTN_FALLBACK[0], MAP_TRACK_BTN_FALLBACK[1], post_delay=0.9)
 
     return close_map_safe(
         runtime,
@@ -763,7 +795,12 @@ class MapViewSession:
         swipe_fn = getattr(rt, "swipe", None)
         if not callable(swipe_fn):
             return None
+        hs = horizontal_scale_of(rt)
         ox, oy = int(origin[0]), int(origin[1])
+        if hs < 0.999:
+            # 归一化帧内地图内容横向压缩 hs 倍：同样的参考像素位移需把 x 步长乘 hs。
+            ox = int(round(640 + (ox - 640) * hs))
+            dx = int(round(int(dx) * hs))
         swipe_fn(ox, oy, ox + int(dx), oy + int(dy), duration_ms=duration_ms, post_delay=post_delay)
         if rt.stopped:
             return None

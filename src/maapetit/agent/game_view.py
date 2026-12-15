@@ -539,6 +539,98 @@ def click_panel(runtime: Any, x: int, y: int, *, post_delay: float = 0.45) -> bo
     return bool(runtime.click(px, py, post_delay=post_delay))
 
 
+def desquash_frame(frame: Frame, horizontal_scale: float = 1.0) -> Frame:
+    """Stretch a squeezed normalized frame back to natural UI proportions.
+
+    The returned frame keeps the reference pixel scale on both axes (1 px == 1 px of a
+    16:9 1280x720 reference), so calibrated pixel thresholds stay valid; its width grows
+    to ``width / horizontal_scale`` (1720 for 3440x1440).
+    """
+    scale = _clamp_scale(horizontal_scale)
+    if scale >= 0.999 or frame is None or getattr(frame, "size", 0) == 0:
+        return frame
+    height, width = frame.shape[:2]
+    return cv2.resize(
+        frame, (max(1, int(round(width / scale))), height), interpolation=cv2.INTER_LINEAR,
+    )
+
+
+def squash_x(x: float, horizontal_scale: float = 1.0) -> float:
+    """Map a natural-frame x coordinate back into the squeezed normalized frame."""
+    return float(x) * _clamp_scale(horizontal_scale)
+
+
+def unsquash_x(x: float, horizontal_scale: float = 1.0) -> float:
+    """Map a squeezed normalized-frame x coordinate into the natural frame."""
+    return float(x) / _clamp_scale(horizontal_scale)
+
+
+def natural_width(width: int, horizontal_scale: float = 1.0) -> int:
+    """Width of the natural (de-squeezed) frame for a squeezed frame of ``width``."""
+    return max(1, int(round(width / _clamp_scale(horizontal_scale))))
+
+
+def natural_roi(
+    roi: tuple[int, int, int, int],
+    horizontal_scale: float = 1.0,
+    *,
+    anchor: str = "anchor",
+    width: int | None = None,
+) -> tuple[int, int, int, int]:
+    """Map a 1280x720 reference ROI into a de-squeezed (natural-aspect) frame.
+
+    In a natural frame the UI keeps its reference pixel scale, so the ultrawide anchor
+    families become: ``"left"`` (edge-pinned HUD on the left) unchanged, ``"right"``
+    (edge-pinned HUD on the right) shifted by the extra width, ``"panel"`` (centred 16:9
+    band) shifted by half of it, ``"stretch"`` (full-bleed panels such as the M-map
+    viewport) pinned to both edges. ``"anchor"`` returns the union of all interpretations
+    so a wrong guess only widens the search area.
+    """
+    x, y, w, h = (int(v) for v in roi)
+    scale = _clamp_scale(horizontal_scale)
+    if scale >= 0.999:
+        return (x, y, w, h)
+    nat_w = int(width) if width is not None else int(round(REFERENCE_SIZE[0] / scale))
+    extra = nat_w - REFERENCE_SIZE[0]
+    if anchor == "left":
+        box = (x, y, w, h)
+    elif anchor == "right":
+        box = (x + extra, y, w, h)
+    elif anchor == "panel":
+        box = (x + extra // 2, y, w, h)
+    elif anchor == "stretch":
+        box = (x, y, max(1, nat_w - (REFERENCE_SIZE[0] - (x + w)) - x), h)
+    else:
+        left = min(x, x + extra // 2, x + extra)
+        right = max(
+            x + w, x + extra // 2 + w, x + extra + w,
+            nat_w - (REFERENCE_SIZE[0] - (x + w)),
+        )
+        left = max(0, min(nat_w - 1, left))
+        right = max(left + 1, min(nat_w, right))
+        box = (left, y, right - left, h)
+    bx, by, bw, bh = box
+    bx = max(0, min(nat_w - 1, bx))
+    bw = max(1, min(nat_w - bx, bw))
+    return (bx, by, bw, bh)
+
+
+def natural_viewport_roi(
+    roi: tuple[int, int, int, int],
+    horizontal_scale: float = 1.0,
+    *,
+    width: int | None = None,
+) -> tuple[int, int, int, int]:
+    """Map a full-bleed M-map viewport (pinned to both screen edges) into a natural frame."""
+    return natural_roi(roi, horizontal_scale, anchor="stretch", width=width)
+
+
+def click_natural(runtime: Any, x: float, y: float, *, post_delay: float = 0.45) -> bool:
+    """Click a point expressed in a natural (de-squeezed) frame's pixel coordinates."""
+    sx = int(round(squash_x(x, horizontal_scale_of(runtime))))
+    return bool(runtime.click(sx, int(round(y)), post_delay=post_delay))
+
+
 def click_hud(runtime: Any, x: int, y: int, *, post_delay: float = 0.45) -> bool:
     """Click a hard-coded reference point anchored to the nearest screen edge."""
     handler = getattr(runtime, "click_hud", None)
