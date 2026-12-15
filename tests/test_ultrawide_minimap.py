@@ -9,8 +9,13 @@ import cv2
 import numpy as np
 
 from maapetit.agent.game_view import (
+    clamp_hs,
     desquash_frame,
+    left_scaled_roi,
     ocr_roi,
+    scale_swipe_x,
+    squash_box,
+    squash_xy,
     hud_roi,
     natural_roi,
     natural_viewport_roi,
@@ -21,6 +26,7 @@ from maapetit.agent.action._flat_wasd import should_build_crop_valid_mask
 from maapetit.agent.navigation.map_panorama import IslandPanoramaCache
 from maapetit.agent.navigation.map_player_locator import _build_valid_mask, _map_hud_rect_norm
 from maapetit.agent.navigation.map_return import find_nearest_map_coast_bearing
+from maapetit.agent.navigation.map_session import MAP_PORTRAIT_Y, slot_has_portrait
 from maapetit.agent.navigation.odometry import VisualOdometry2D
 from maapetit.agent.navigation.player_locator import (
     compute_directed_swipes,
@@ -255,3 +261,41 @@ class TestReviewRegressions(unittest.TestCase):
         self.assertLess(hit["bearing_deg"], 135.0)
         # 对外 coast_xy 仍是压缩帧坐标。
         self.assertLessEqual(hit["coast_xy"][0], 1280.0)
+
+class TestSharedUltrawideHelpers(unittest.TestCase):
+    def test_clamp_hs_handles_invalid_and_out_of_range_values(self):
+        self.assertEqual(clamp_hs(None), 1.0)
+        self.assertEqual(clamp_hs("bad"), 1.0)
+        self.assertEqual(clamp_hs(0.1), 0.4)
+        self.assertEqual(clamp_hs(3.0), 1.0)
+        self.assertAlmostEqual(clamp_hs(H_SCALE), H_SCALE)
+
+    def test_squash_box_and_xy_preserve_reference_pixel_scale(self):
+        self.assertIsNone(squash_box(None, H_SCALE))
+        self.assertEqual(squash_box((100, 40, 200, 60), H_SCALE), (74, 40, 149, 60))
+        self.assertEqual(squash_xy(None, H_SCALE), None)
+        self.assertEqual(squash_xy((1000.0, 270), H_SCALE), (744.2, 270))
+
+    def test_left_scaled_roi_and_swipe_helper(self):
+        self.assertEqual(left_scaled_roi((100, 40, 200, 60), H_SCALE), (74, 40, 149, 60))
+        self.assertEqual(left_scaled_roi((100, 40, 200, 60), 1.0), (100, 40, 200, 60))
+        ref = (810, 290, 470, 290)
+        self.assertEqual(scale_swipe_x(ref, 1.0), ref)
+        scaled = scale_swipe_x(ref, H_SCALE)
+        self.assertEqual(scaled[1::2], (290, 290))
+        for ref_x, got_x in zip((810, 470), (scaled[0], scaled[2])):
+            self.assertEqual(got_x, int(round(640 + (ref_x - 640) * H_SCALE)))
+
+    def test_portrait_vertical_slice_stays_at_reference_22px(self):
+        # 亮色只出现在距中心 20px 的上下边缘：旧逻辑按 hs 把 half 缩到 16px 会漏掉。
+        frame = np.full((720, 1280, 3), (65, 64, 59), dtype=np.uint8)
+        y0, y1 = MAP_PORTRAIT_Y - 22, MAP_PORTRAIT_Y + 22
+        frame[y0 : y0 + 6, 90:134] = (220, 220, 220)
+        frame[y1 - 6 : y1, 90:134] = (220, 220, 220)
+        self.assertTrue(slot_has_portrait(frame, 112, horizontal_scale=1.0))
+        # 21:9 下横向槽位按 hs 压缩，纵向仍取 22px。
+        squeezed = np.full((720, 1280, 3), (65, 64, 59), dtype=np.uint8)
+        sx = int(round(112 * H_SCALE))
+        squeezed[y0 : y0 + 6, sx - 22 : sx + 22] = (220, 220, 220)
+        squeezed[y1 - 6 : y1, sx - 22 : sx + 22] = (220, 220, 220)
+        self.assertTrue(slot_has_portrait(squeezed, 112, horizontal_scale=H_SCALE))

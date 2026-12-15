@@ -659,3 +659,58 @@ def ocr_roi(
         return ocr_fn(roi=roi, frame=frame, anchor=anchor)
     except TypeError:
         return ocr_fn(roi=roi, frame=frame)
+
+
+def clamp_hs(horizontal_scale: Any) -> float:
+    """Normalize a 21:9 horizontal squeeze factor to [0.4, 1.0] (1.0 when invalid)."""
+    try:
+        value = float(horizontal_scale)
+    except (TypeError, ValueError):
+        return 1.0
+    return min(1.0, max(0.4, value))
+
+
+def squash_box(
+    box: tuple[int, int, int, int] | None, horizontal_scale: float,
+) -> tuple[int, int, int, int] | None:
+    """Map an `(x, y, w, h)` box from the natural frame back into the squeezed frame."""
+    if box is None:
+        return None
+    hs = clamp_hs(horizontal_scale)
+    x, y, w, h = box
+    return (int(round(x * hs)), y, max(1, int(round(w * hs))), h)
+
+
+def squash_xy(
+    xy: tuple[float, float] | None, horizontal_scale: float,
+) -> tuple[float, float] | None:
+    """Map a natural-frame point back into the squeezed normalized frame."""
+    if xy is None:
+        return None
+    hs = clamp_hs(horizontal_scale)
+    return (round(xy[0] * hs, 2), xy[1])
+
+
+def left_scaled_roi(
+    roi: tuple[int, int, int, int], horizontal_scale: float,
+) -> tuple[int, int, int, int]:
+    """Map a left-anchored reference ROI into the squeezed normalized frame."""
+    hs = clamp_hs(horizontal_scale)
+    x, y, w, h = (int(v) for v in roi)
+    left = int(round(x * hs))
+    right = max(left + 1, int(round((x + w) * hs)))
+    return (left, y, right - left, h)
+
+
+def scale_swipe_x(
+    coords: tuple[int, int, int, int], horizontal_scale: float,
+) -> tuple[int, int, int, int]:
+    """Compress a reference-frame swipe horizontally around the screen centre x=640."""
+    hs = clamp_hs(horizontal_scale)
+    if hs >= 0.999:
+        return coords
+    x1, y1, x2, y2 = coords
+    return (
+        int(round(640.0 + (x1 - 640.0) * hs)), y1,
+        int(round(640.0 + (x2 - 640.0) * hs)), y2,
+    )

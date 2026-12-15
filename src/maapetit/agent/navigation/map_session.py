@@ -16,7 +16,9 @@ from typing import Any
 import cv2
 import numpy as np
 
-from maapetit.agent.game_view import click_hud, click_natural, horizontal_scale_of, panel_roi
+from maapetit.agent.game_view import (
+    click_hud, click_natural, horizontal_scale_of, left_scaled_roi, panel_roi,
+)
 from maapetit.agent.vision import anisotropic_scale
 from maapetit.agent.img_types import Frame
 from maapetit.agent.task_control import TaskStopped
@@ -47,15 +49,6 @@ MAP_NPC_TEMPLATES: dict[str, str] = {
 
 _DIALOGUE_BUBBLE_ROI = (360, 535, 560, 145)
 _SLOT_NAME_SKIP_KEYWORDS = ("亲密度", "每日", "寻找", "取消", "等级")
-
-
-def _left_scaled_roi(roi: tuple[int, int, int, int], horizontal_scale: float) -> tuple[int, int, int, int]:
-    """Map a left-anchored 1280x720 ROI into the squeezed normalized frame."""
-    scale = min(1.0, max(0.4, float(horizontal_scale)))
-    x, y, w, h = roi
-    left = int(round(x * scale))
-    right = max(left + 1, int(round((x + w) * scale)))
-    return (left, y, right - left, h)
 
 
 def is_map_overlay_frame(bgr: Frame) -> bool:
@@ -246,7 +239,8 @@ def slot_has_portrait(
 ) -> bool:
     """判断地图底栏指定槽位是否包含头像，而非纯色底栏背景（21:9 下底栏左锚定）。"""
     scale = min(1.0, max(0.4, float(horizontal_scale)))
-    half = max(8, int(round(22 * scale)))
+    # 纵轴在 21:9 下不压缩，切片保持参考 22px。
+    half = 22
     bg_x0, bg_x1 = int(round(860 * scale)), max(int(round(860 * scale)) + 1, int(round(1040 * scale)))
     sx = int(round(cx * scale))
     bg = frame[675:705, bg_x0:bg_x1].mean(axis=(0, 1))
@@ -531,7 +525,7 @@ def start_map_tracking(
         tpl = loader(tpl_rel)
         # 21:9 下头像栏左锚定：参考 ROI 与模板都要按横向压缩比映射后再匹配。
         # matcher 返回的 hit 已是压缩帧坐标，直接 click，不能再次 click_natural。
-        roi = MAP_PORTRAITS_ROI if hs >= 0.999 else _left_scaled_roi(MAP_PORTRAITS_ROI, hs)
+        roi = MAP_PORTRAITS_ROI if hs >= 0.999 else left_scaled_roi(MAP_PORTRAITS_ROI, hs)
         tpl_use = anisotropic_scale(tpl, scale_x=hs) if (tpl is not None and hs < 0.999) else tpl
         hit = matcher(frame, tpl_use, roi, threshold=0.80)
         if hit is not None:

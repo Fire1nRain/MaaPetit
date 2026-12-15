@@ -41,11 +41,13 @@ from ._panorama_reg import (
 )
 
 from maapetit.agent.game_view import (
+    clamp_hs,
     click_hud,
     desquash_frame,
     horizontal_scale_of,
     hud_x,
     natural_viewport_roi,
+    scale_swipe_x,
     unsquash_x,
 )
 
@@ -186,14 +188,14 @@ class IslandPanoramaCache:
 
     def bind_horizontal_scale(self, horizontal_scale: float) -> None:
         """建图时绑定采集比例：全景几何与当前帧几何此时一致。"""
-        scale = min(1.0, max(0.4, float(horizontal_scale)))
+        scale = clamp_hs(horizontal_scale)
         self.horizontal_scale = scale
         self.runtime_hs = scale
         self.viewport_roi = natural_viewport_roi(self._ref_viewport_roi, scale)
 
     def bind_runtime_scale(self, horizontal_scale: float) -> None:
         """只更新当前采集帧比例；已落盘的全景几何/单应矩阵保持建图时不变。"""
-        self.runtime_hs = min(1.0, max(0.4, float(horizontal_scale)))
+        self.runtime_hs = clamp_hs(horizontal_scale)
 
     def _canonical_strip_size(self) -> tuple[int, int]:
         """当前缓存全景期望的条带尺寸（落盘 tile_w/tile_h 优先）。"""
@@ -209,7 +211,7 @@ class IslandPanoramaCache:
 
     def frame_xy_to_strip_xy(self, frame_x: float, frame_y: float) -> tuple[float, float]:
         """压缩归一化帧坐标 → 缓存条带（=全景建图时）坐标。"""
-        hs = min(1.0, max(0.4, float(self.runtime_hs)))
+        hs = clamp_hs(self.runtime_hs)
         xv, yv, wv, hv = self._runtime_viewport_roi(hs)
         cx, cy, cw, ch = self.viewport_roi
         nat_x = unsquash_x(float(frame_x), hs)
@@ -220,7 +222,7 @@ class IslandPanoramaCache:
 
     def strip_xy_to_frame_xy(self, strip_x: float, strip_y: float) -> tuple[float, float]:
         """缓存条带坐标 → 当前压缩归一化帧坐标（拖拽端点换算）。"""
-        hs = min(1.0, max(0.4, float(self.runtime_hs)))
+        hs = clamp_hs(self.runtime_hs)
         xv, yv, wv, hv = self._runtime_viewport_roi(hs)
         cx, cy, cw, ch = self.viewport_roi
         nat_x = float(xv) + (float(strip_x) - float(cx)) * float(wv) / max(1.0, float(cw))
@@ -251,7 +253,7 @@ class IslandPanoramaCache:
         「贴左右屏边」的视口锚点裁切，得到与 16:9 同像素尺度的地图条带。
         """
         hs = self.runtime_hs if horizontal_scale is None else float(horizontal_scale)
-        hs = min(1.0, max(0.4, float(hs)))
+        hs = clamp_hs(hs)
         h, w = bgr.shape[:2]
         img = bgr if (w == 1280 and h == 720) else cv2.resize(bgr, (1280, 720), interpolation=cv2.INTER_AREA)
         if hs < 0.999:
@@ -745,17 +747,6 @@ class IslandPanoramaCache:
         return MapPose(zone=self.config.zone, confidence=float(conf), offscreen_dir=off_dir, mode="pano")
 
     @staticmethod
-    def _scale_swipe_x(coords: tuple[int, int, int, int], horizontal_scale: float) -> tuple[int, int, int, int]:
-        """Scale a reference-x swipe into the squeezed normalized frame around the centre x=640."""
-        scale = min(1.0, max(0.4, float(horizontal_scale)))
-        if scale >= 0.999:
-            return coords
-        x1, y1, x2, y2 = coords
-        return (
-            int(round(640 + (x1 - 640) * scale)), y1,
-            int(round(640 + (x2 - 640) * scale)), y2,
-        )
-
     def _is_strip_unchanged(self, a: Frame, b: Frame) -> bool:
         ga, gb = _to_gray(self.crop_map_strip(a)), _to_gray(self.crop_map_strip(b))
         if float(np.mean(cv2.absdiff(ga, gb))) < 1.5:
@@ -810,12 +801,12 @@ class IslandPanoramaCache:
         cur = self._swipe_to_edge(runtime, cur, (640, 480, 640, 110), 2, still_open)
         if cur is None:
             return False
-        cur = self._swipe_to_edge(runtime, cur, self._scale_swipe_x((260, 290, 980, 290), hs), 3, still_open)
+        cur = self._swipe_to_edge(runtime, cur, scale_swipe_x((260, 290, 980, 290), hs), 3, still_open)
         if cur is None:
             return False
 
         tiles, signs = [cur], []
-        step_swipe = self._scale_swipe_x((960, 290, 380, 290), hs)
+        step_swipe = scale_swipe_x((960, 290, 380, 290), hs)
         for _ in range(5):
             if runtime.stopped:
                 break
@@ -855,7 +846,7 @@ class IslandPanoramaCache:
             return False
         if anchor_nw:
             for coords in ((640, 140, 640, 440), (260, 290, 980, 290)):
-                cur = self._swipe_to_edge(runtime, cur, self._scale_swipe_x(coords, hs), 3, still_open)
+                cur = self._swipe_to_edge(runtime, cur, scale_swipe_x(coords, hs), 3, still_open)
                 if cur is None:
                     return False
 

@@ -24,6 +24,7 @@ import cv2
 import numpy as np
 
 from maapetit.agent.game_view import (
+    clamp_hs,
     desquash_frame,
     hud_roi,
     ocr_roi,
@@ -39,7 +40,6 @@ from ._player_adaptive import (
     AdaptivePlayerCandidate,
     AdaptivePlayerResult,
     OffscreenNameIndicator,
-    _clamp_hs,
     clean_player_name_token,
     detect_offscreen_name_indicators,
     fixed_ui_exclusions_natural,
@@ -104,7 +104,7 @@ def is_star_sea_island(bgr: Frame | None, *, horizontal_scale: float = 1.0) -> b
     if h < 180 or w < 320:
         return False
 
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     # 「回家」按钮贴右屏边：21:9 归一化帧里被推向右侧，先按 HUD 锚点映射再按高度缩放。
     x0, y0, x1, y1 = _scale_roi(hud_roi(HOME_BTN_ROI_1280, hs), w, h)
     bx0, by0, bx1, by1 = _scale_roi(hud_roi(HOME_BTN_RING_1280, hs), w, h)
@@ -238,7 +238,7 @@ def _build_search_roi_mask(
     w: int, h: int, apply_ui_mask: bool | None, horizontal_scale: float = 1.0,
 ) -> MaskBool:
     """在自然比例帧上构造 M 地图搜索掩膜（1px = 1 参考像素，仅按高度等比缩放）。"""
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     ref_w = w * hs
     use_ui = (
         (ref_w >= 960 and h >= 540 and abs((ref_w / float(max(1, h))) - (1280.0 / 720.0)) < 0.4)
@@ -415,7 +415,7 @@ def detect_map_player_poses(
     h, w = bgr.shape[:2]
     if h < 32 or w < 32:
         return []
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     if hs < 0.999:
         nat = desquash_frame(bgr, hs)
         poses = _detect_map_player_poses_core(
@@ -491,9 +491,16 @@ def locate_player_adaptive(
     `require_arrow_and_name=True` 时（仅在 OCR 可用时生效）要求方向三角与头顶名字同时命中，
     避免把火堆、装饰箭头、金色图标当成玩家。
     """
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
 
-    def _detect_poses(fr: Frame, *, apply_ui_mask: bool | None = None) -> list[PlayerArrowPose]:
+    def _detect_poses(
+        fr: Frame, *, apply_ui_mask: bool | None = None, already_natural: bool = False,
+    ) -> list[PlayerArrowPose]:
+        if already_natural and hs < 0.999:
+            # 外层已去压缩到 1280/hs 宽；直接跑核心，避免重复重采样。结果保持自然帧坐标。
+            return _detect_map_player_poses_core(
+                fr, apply_ui_mask=apply_ui_mask, min_area=24, max_area=2400, horizontal_scale=hs,
+            )
         return detect_map_player_poses(fr, apply_ui_mask=apply_ui_mask, horizontal_scale=hs)
 
     return locate_player_adaptive_impl(
@@ -573,7 +580,7 @@ def compute_directed_swipes(
     """
     if max_swipes <= 0:
         return []
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     vx = max(1.0, float(viewport_step_xy[0]))
     vy = max(1.0, float(viewport_step_xy[1]))
     dx = float(target_xy[0]) - float(center_xy[0])

@@ -21,12 +21,14 @@ import cv2
 import numpy as np
 
 from maapetit.agent.game_view import (
+    clamp_hs,
     click_hud,
     desquash_frame,
     horizontal_scale_of,
     hud_roi,
     hud_x,
     natural_viewport_roi,
+    scale_swipe_x,
     squash_x,
     unsquash_x,
 )
@@ -100,29 +102,9 @@ def _is_excluded_name(token: str, *, max_len: int = 10) -> bool:
     return any(ex.lower() in low for ex in _UI_EXCLUDE) or any(ex in token for ex in _LANDMARK_NPC_EXCLUDE)
 
 
-def _clamp_hs(horizontal_scale: float) -> float:
-    try:
-        value = float(horizontal_scale)
-    except (TypeError, ValueError):
-        return 1.0
-    return min(1.0, max(0.4, value))
-
-
-def _scale_swipe_x(coords: tuple[int, int, int, int], horizontal_scale: float) -> tuple[int, int, int, int]:
-    """把参考坐标拖拽向量映射到 21:9 压缩归一化帧（围绕屏幕中心 640 对称压缩）。"""
-    hs = _clamp_hs(horizontal_scale)
-    if hs >= 0.999:
-        return coords
-    x1, y1, x2, y2 = coords
-    return (
-        int(round(640.0 + (x1 - 640.0) * hs)), y1,
-        int(round(640.0 + (x2 - 640.0) * hs)), y2,
-    )
-
-
 def _is_excluded_map_pos(cx: float, cy: float, horizontal_scale: float = 1.0) -> bool:
     """排除左上星球名、左下友邻胶囊与左侧固定缩放/图例图标栏（`cx < 58 and cy >= 112`）。"""
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     return (cx < 240.0 * hs and cy < 68.0) or (cx < 490.0 * hs and cy > 480.0) or (cx < 58.0 * hs and cy >= 112.0)
 
 
@@ -191,7 +173,7 @@ def is_star_sea_island(
     """检测右上角「回家」橙黄门形按钮或 OCR 文本，识别星海航行岛并跳过主星球返海。"""
     if bgr.ndim == 3 and bgr.shape[2] >= 3 and bgr.shape[0] >= 180 and bgr.shape[1] >= 320:
         h, w = bgr.shape[:2]
-        hs = _clamp_hs(horizontal_scale)
+        hs = clamp_hs(horizontal_scale)
         x0, y0, x1, y1 = _scale_roi(hud_roi(HOME_BTN_ROI_1280, hs), w, h)
         bx0, by0, bx1, by1 = _scale_roi(hud_roi(HOME_BTN_RING_1280, hs), w, h)
         mask = _orange_home_mask(bgr[y0:y1, x0:x1])
@@ -269,7 +251,7 @@ def _find_map_player_arrow_candidates(
     """
     if bgr.ndim != 3 or bgr.shape[2] < 3 or bgr.shape[0] < 120 or bgr.shape[1] < 160:
         return []
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     img = bgr if bgr.shape[:2] == (720, 1280) else cv2.resize(bgr, (1280, 720), interpolation=cv2.INTER_AREA)
     if hs < 0.999:
         img = desquash_frame(img, hs)
@@ -357,7 +339,7 @@ def find_nearest_map_coast_bearing(
         return None
     if map_frame.shape[0] < 120 or map_frame.shape[1] < 160:
         return None
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     # 与 heading 估计保持一致：先在自然比例空间求方位，避免东西向距离被压扁 0.55 倍。
     px, py = unsquash_x(float(player_xy[0]), hs), float(player_xy[1])
     img = map_frame if map_frame.shape[:2] == (720, 1280) else cv2.resize(map_frame, (1280, 720), interpolation=cv2.INTER_AREA)
@@ -488,7 +470,7 @@ def detect_offscreen_player_dir(
     hits = _safe_ocr(runtime, (0, 55, 1280, 445), map_frame)
     if not hits:
         return None
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     sx, sy = 1280.0 / float(max(1, map_frame.shape[1])), 720.0 / float(max(1, map_frame.shape[0]))
     west_hi, west_lo = hud_x(72, hs), hud_x(115, hs)
     east_lo, east_hi = hud_x(1165, hs), hud_x(1208, hs)
@@ -527,7 +509,7 @@ def _scan_map_player(
     runtime: Runtime, map_frame: Frame, *, cached_name: str | None, horizontal_scale: float = 1.0,
 ) -> tuple[tuple[float, float] | None, str | None, str | None]:
     """同时检查玩家昵称 OCR 与亮橙三角朝向箭头，返回 `(xy, mode, updated_name)`。"""
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     arrow_xy = detect_map_player_arrow(map_frame, horizontal_scale=hs)
     sx, sy = 1280.0 / float(max(1, map_frame.shape[1])), 720.0 / float(max(1, map_frame.shape[0]))
     hits = _safe_ocr(runtime, MAP_OCR_ROI, map_frame)
@@ -660,7 +642,7 @@ class _MapSpiralScanner:
             self.map_still_open = False
             return _StepAborted("map_closed")
 
-        x1, y1, x2, y2 = _scale_swipe_x(_SWIPE_BY_DIR[direction], horizontal_scale_of(self.runtime))
+        x1, y1, x2, y2 = scale_swipe_x(_SWIPE_BY_DIR[direction], horizontal_scale_of(self.runtime))
         self.runtime.swipe(x1, y1, x2, y2, duration_ms=320, post_delay=0.28)
         self.swipes.append(direction)
         if self.runtime.stopped:

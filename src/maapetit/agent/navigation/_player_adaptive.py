@@ -20,7 +20,9 @@ import unicodedata
 import cv2
 import numpy as np
 
-from maapetit.agent.game_view import desquash_frame, natural_roi, ocr_roi, unsquash_x
+from maapetit.agent.game_view import (
+    clamp_hs, desquash_frame, natural_roi, ocr_roi, squash_box, squash_xy, unsquash_x,
+)
 from maapetit.agent.img_types import Frame
 from maapetit.agent.task_control import TaskStopped
 from .models import GameWindowClosed
@@ -45,47 +47,15 @@ FIXED_UI_EXCLUSIONS_1280: tuple[tuple[int, int, int, int], ...] = (
 _FIXED_UI_EXCLUSION_ANCHORS: tuple[str, ...] = ("left", "right", "right", "left", "left")
 
 
-def _clamp_hs(horizontal_scale: float) -> float:
-    try:
-        value = float(horizontal_scale)
-    except (TypeError, ValueError):
-        return 1.0
-    return min(1.0, max(0.4, value))
-
-
 def fixed_ui_exclusions_natural(
     horizontal_scale: float = 1.0,
 ) -> tuple[tuple[int, int, int, int], ...]:
     """把 1280×720 固定 UI 排除区映射到去压缩后的自然比例帧（1px = 1 参考像素）。"""
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     return tuple(
         natural_roi(roi, hs, anchor=anchor)
         for roi, anchor in zip(FIXED_UI_EXCLUSIONS_1280, _FIXED_UI_EXCLUSION_ANCHORS)
     )
-
-
-def _unsquash_box(box: tuple[int, int, int, int], hs: float) -> tuple[int, int, int, int]:
-    x, y, w, h = box
-    return (int(round(x / hs)), y, max(1, int(round(w / hs))), h)
-
-
-def _squash_box(box: tuple[int, int, int, int], hs: float) -> tuple[int, int, int, int]:
-    x, y, w, h = box
-    return (int(round(x * hs)), y, max(1, int(round(w * hs))), h)
-
-
-def _unsquash_pose(pose: Any, hs: float) -> Any:
-    """把压缩帧坐标下的 `PlayerArrowPose` 换算到自然比例帧（仅 x 轴缩放）。"""
-    try:
-        return replace(
-            pose,
-            arrow_xy=(round(pose.arrow_xy[0] / hs, 2), pose.arrow_xy[1]),
-            foot_xy=(round(pose.foot_xy[0] / hs, 2), pose.foot_xy[1]),
-            bbox=_unsquash_box(pose.bbox, hs),
-            name_roi=_unsquash_box(pose.name_roi, hs),
-        )
-    except (AttributeError, TypeError):
-        return pose
 
 
 def _wrap_ocr_natural(
@@ -128,20 +98,16 @@ def _wrap_ocr_natural(
     return _wrapped
 
 
-def _squash_xy(xy: tuple[float, float] | None, hs: float) -> tuple[float, float] | None:
-    return None if xy is None else (round(xy[0] * hs, 2), xy[1])
-
-
 def _squash_offscreen(item: OffscreenNameIndicator, hs: float) -> OffscreenNameIndicator:
-    return replace(item, bbox=_squash_box(item.bbox, hs), arrow_bbox=_squash_box(item.arrow_bbox, hs))
+    return replace(item, bbox=squash_box(item.bbox, hs), arrow_bbox=squash_box(item.arrow_bbox, hs))
 
 
 def _squash_candidate(item: AdaptivePlayerCandidate, hs: float) -> AdaptivePlayerCandidate:
     return replace(
         item,
-        foot_xy=_squash_xy(item.foot_xy, hs),
-        arrow_xy=_squash_xy(item.arrow_xy, hs),
-        name_bbox=None if item.name_bbox is None else _squash_box(item.name_bbox, hs),
+        foot_xy=squash_xy(item.foot_xy, hs),
+        arrow_xy=squash_xy(item.arrow_xy, hs),
+        name_bbox=None if item.name_bbox is None else squash_box(item.name_bbox, hs),
     )
 
 
@@ -150,8 +116,8 @@ def _squash_adaptive_result(res: AdaptivePlayerResult, hs: float) -> AdaptivePla
         return res
     return replace(
         res,
-        foot_xy=_squash_xy(res.foot_xy, hs),
-        arrow_xy=_squash_xy(res.arrow_xy, hs),
+        foot_xy=squash_xy(res.foot_xy, hs),
+        arrow_xy=squash_xy(res.arrow_xy, hs),
         offscreen_indicators=tuple(_squash_offscreen(o, hs) for o in res.offscreen_indicators),
         candidates=tuple(_squash_candidate(c, hs) for c in res.candidates),
     )
@@ -292,7 +258,7 @@ def _is_full_16_9_frame(
 ) -> bool:
     if apply_ui_mask is not None:
         return bool(apply_ui_mask)
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     ref_w = w * hs
     return ref_w >= 960 and h >= 540 and abs((ref_w / float(max(1, h))) - (1280.0 / 720.0)) < 0.4
 
@@ -313,7 +279,7 @@ def _in_fixed_ui_zone(
 ) -> bool:
     if not is_full:
         return False
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     nat_ref_w = 1280.0 / hs
     nx = cx * (nat_ref_w / float(max(1, w)))
     ny = cy * (720.0 / float(max(1, h)))
@@ -599,7 +565,7 @@ def detect_offscreen_name_indicators(
     h, w = frame.shape[:2]
     if h < 48 or w < 64:
         return []
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     orig_frame = frame
     ocr_use = ocr_fn
     if hs < 0.999:
@@ -838,7 +804,7 @@ def _locate_adaptive_core(
 ) -> AdaptivePlayerResult:
     """在自然比例（去压缩）帧上执行三级定位核心；输入坐标空间由 `horizontal_scale` 声明。"""
     h, w = frame.shape[:2]
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     is_full = _is_full_16_9_frame(w, h, apply_ui_mask, hs)
     vp = _viewport_bounds(w, h, is_full)
     scale = (h / 720.0) if is_full else max(0.5, (h / 398.0))
@@ -1028,12 +994,13 @@ def locate_player_adaptive_impl(
     if h < 32 or w < 32:
         return AdaptivePlayerResult(found=False)
 
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     if hs < 0.999:
         # 21:9 归一化帧横向压扁，几何/字形阈值都按 1px=1 参考像素标定，故在去压缩的自然比例
         # 空间里做判定，OCR 经适配器往返，结果坐标再映射回输入帧（压缩）坐标系。
         nat = desquash_frame(frame, hs)
-        poses = [_unsquash_pose(p, hs) for p in detect_poses_fn(frame, apply_ui_mask=apply_ui_mask)]
+        # 检测器直接吃已去压缩的 nat，避免二次 desquash 和坐标往返取整；返回坐标已是自然帧尺度。
+        poses = detect_poses_fn(nat, apply_ui_mask=apply_ui_mask, already_natural=True)
         ocr_use = _wrap_ocr_natural(ocr_fn, frame, hs) if callable(ocr_fn) else ocr_fn
         pred_use = (unsquash_x(predicted_xy[0], hs), predicted_xy[1]) if predicted_xy is not None else None
         res = _locate_adaptive_core(

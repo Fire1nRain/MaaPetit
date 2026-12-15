@@ -20,7 +20,9 @@ from typing import Any
 import cv2
 import numpy as np
 
-from maapetit.agent.game_view import click_hud, desquash_frame, horizontal_scale_of
+from maapetit.agent.game_view import (
+    clamp_hs, click_hud, desquash_frame, horizontal_scale_of, scale_swipe_x, squash_box, squash_xy,
+)
 from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation import beacon_nav as _bn
 from maapetit.agent.navigation.models import GameWindowClosed
@@ -223,17 +225,9 @@ def _is_near_edge(pos: tuple[float, float], w: int, h: int) -> bool:
     return nx < 0.22 or nx > 0.78 or ny < 0.20 or ny > 0.60
 
 
-def _clamp_hs(horizontal_scale: float) -> float:
-    try:
-        value = float(horizontal_scale)
-    except (TypeError, ValueError):
-        return 1.0
-    return min(1.0, max(0.4, value))
-
-
 def _map_hud_rect_norm(rect: tuple[float, float, float, float], horizontal_scale: float) -> tuple[float, float, float, float]:
     """把参考 HUD 排除区映射到去压缩自然帧的归一化坐标（宽度 = 1280/hs）。"""
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     if hs >= 0.999:
         return rect
     rx0, ry0, rx1, ry1 = rect
@@ -1057,42 +1051,31 @@ def _select_primary(
     return max(detections, key=_rank)
 
 
-def _squash_box(box: tuple[int, int, int, int] | None, hs: float) -> tuple[int, int, int, int] | None:
-    if box is None:
-        return None
-    x, y, w, h = box
-    return (int(round(x * hs)), y, max(1, int(round(w * hs))), h)
-
-
-def _squash_xy(xy: tuple[float, float], hs: float) -> tuple[float, float]:
-    return (round(xy[0] * hs, 1), xy[1])
-
-
 def _squash_orange(info: MapOrangeArrowInfo, hs: float) -> MapOrangeArrowInfo:
     return replace(
         info,
-        bbox=_squash_box(info.bbox, hs) or info.bbox,
-        centroid=_squash_xy(info.centroid, hs),
-        tip=_squash_xy(info.tip, hs),
+        bbox=squash_box(info.bbox, hs) or info.bbox,
+        centroid=squash_xy(info.centroid, hs),
+        tip=squash_xy(info.tip, hs),
     )
 
 
 def _squash_white(info: MapWhiteArrowInfo, hs: float) -> MapWhiteArrowInfo:
     return replace(
         info,
-        bbox=_squash_box(info.bbox, hs) or info.bbox,
-        centroid=_squash_xy(info.centroid, hs),
+        bbox=squash_box(info.bbox, hs) or info.bbox,
+        centroid=squash_xy(info.centroid, hs),
     )
 
 
 def _squash_detection(det: MapPlayerDetection, hs: float) -> MapPlayerDetection:
     return replace(
         det,
-        player_pos=_squash_xy(det.player_pos, hs),
-        nameplate_bbox=_squash_box(det.nameplate_bbox, hs),
+        player_pos=squash_xy(det.player_pos, hs),
+        nameplate_bbox=squash_box(det.nameplate_bbox, hs),
         orange_arrow=_squash_orange(det.orange_arrow, hs) if det.orange_arrow is not None else None,
         white_arrow=_squash_white(det.white_arrow, hs) if det.white_arrow is not None else None,
-        foot_pos=_squash_xy(det.foot_pos, hs) if det.foot_pos is not None else None,
+        foot_pos=squash_xy(det.foot_pos, hs) if det.foot_pos is not None else None,
     )
 
 
@@ -1122,7 +1105,7 @@ def locate_map_player(
             frame_height=0,
         )
 
-    hs = _clamp_hs(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     orig_h, orig_w = frame_bgr.shape[:2]
     reader = ocr_reader
     if hs < 0.999:
@@ -1409,18 +1392,6 @@ def _safe_map_mad(frame_a: Frame, frame_b: Frame) -> float:
     return float(np.mean(diff))
 
 
-def _scale_swipe_x(coords: tuple[int, int, int, int], horizontal_scale: float) -> tuple[int, int, int, int]:
-    """把参考坐标拖拽向量映射到 21:9 压缩归一化帧（围绕屏幕中心 640 对称压缩）。"""
-    hs = _clamp_hs(horizontal_scale)
-    if hs >= 0.999:
-        return coords
-    x1, y1, x2, y2 = coords
-    return (
-        int(round(640.0 + (x1 - 640.0) * hs)), y1,
-        int(round(640.0 + (x2 - 640.0) * hs)), y2,
-    )
-
-
 def _pan_map(runtime: Any, direction: str, hold_ms: int, *, horizontal_scale: float = 1.0) -> None:
     """Pan the M-map via semantic GameKeys hold_key, Win32 VK fallback, or swipe."""
     hold_s = max(0.032, float(hold_ms) / 1000.0)
@@ -1448,7 +1419,7 @@ def _pan_map(runtime: Any, direction: str, hold_ms: int, *, horizontal_scale: fl
     swipe_coords = _SWIPE_BY_DIR.get(direction)
     swipe_fn = getattr(runtime, "swipe", None)
     if swipe_coords is not None and callable(swipe_fn):
-        x1, y1, x2, y2 = _scale_swipe_x(swipe_coords, horizontal_scale)
+        x1, y1, x2, y2 = scale_swipe_x(swipe_coords, horizontal_scale)
         swipe_fn(x1, y1, x2, y2, duration_ms=max(180, int(hold_ms)), post_delay=0.05)
 
 
@@ -1520,7 +1491,7 @@ def locate_player_on_map_closed_loop(
     t0 = time.monotonic()
     max_steps = max(1, int(max_steps))
     ocr_reader = _make_runtime_ocr_reader(runtime) if (enable_ocr or bool(target_name)) else None
-    hs = _clamp_hs(horizontal_scale_of(runtime))
+    hs = clamp_hs(horizontal_scale_of(runtime))
 
     if ensure_map_open:
         frame0 = runtime.capture()
@@ -1569,7 +1540,7 @@ def locate_player_on_map_closed_loop(
 
             frame = runtime.capture()
             last_frame = frame
-            hs = _clamp_hs(horizontal_scale_of(runtime))
+            hs = clamp_hs(horizontal_scale_of(runtime))
             result = locate_map_player(
                 frame,
                 target_name=target_name,
