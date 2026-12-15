@@ -638,3 +638,24 @@ def click_hud(runtime: Any, x: int, y: int, *, post_delay: float = 0.45) -> bool
         return bool(handler(x, y, post_delay=post_delay))
     px, py = hud_point(runtime, x, y)
     return bool(runtime.click(px, py, post_delay=post_delay))
+
+
+def ocr_roi(
+    ocr_fn: Any,
+    *,
+    roi: tuple[int, int, int, int],
+    frame: Frame,
+    anchor: str = "world",
+) -> Any:
+    """Call an OCR callback with an explicit ROI anchor, tolerating older callbacks.
+
+    `Runtime.ocr` defaults to ``anchor="auto"``, which unions the panel/HUD/world
+    interpretations of a reference ROI. A ROI that is *already* in normalized
+    squeezed-frame coordinates (e.g. a detected nameplate) must use ``"world"``:
+    re-anchoring it shifts it again and widens it up to 3x. Callbacks without
+    an `anchor` parameter keep working via the fallback.
+    """
+    try:
+        return ocr_fn(roi=roi, frame=frame, anchor=anchor)
+    except TypeError:
+        return ocr_fn(roi=roi, frame=frame)

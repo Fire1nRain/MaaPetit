@@ -786,9 +786,11 @@ def reprobe_player_on_map(
 
     session = map_session if map_session is not None else MapViewSession()
     ocr_fn = getattr(runtime, "ocr", None)
-    hs = min(1.0, max(0.4, float(getattr(pano_cache, "horizontal_scale", 1.0) or 1.0)))
-    if hs >= 0.999:
-        hs = min(1.0, max(0.4, float(horizontal_scale_of(runtime))))
+    # 全景几何属于建图时比例；帧坐标与裁切始终以当前 runtime 采集比例为准。
+    hs = min(1.0, max(0.4, float(horizontal_scale_of(runtime))))
+    binder = getattr(pano_cache, "bind_runtime_scale", None)
+    if callable(binder):
+        binder(hs)
     swipes_used = 0
     last_state = f"ocr={'on' if callable(ocr_fn) else 'off'}:none"
 
@@ -806,15 +808,25 @@ def reprobe_player_on_map(
             return
         vx, vy, vw, vh = pano_cache.viewport_roi
         cx, cy = float(vx) + vw * 0.5, float(vy) + vh * 0.5
-        # `frame_xy` 是压缩归一化帧坐标，视口中心在自然比例空间：先还原 x 求位移再映射回帧坐标。
+        # 视口中心在建图条带空间，frame_xy 是当前压缩帧空间；先统一到条带空间算位移再换回。
         sx, sy = float(frame_xy[0]), float(frame_xy[1])
-        sx_nat = unsquash_x(sx, hs)
-        dx_nat, dy = cx - sx_nat, cy - sy
-        if abs(dx_nat) <= 24.0 and abs(dy) <= 24.0:
-            return
+        to_strip = getattr(pano_cache, "frame_xy_to_strip_xy", None)
+        to_frame = getattr(pano_cache, "strip_xy_to_frame_xy", None)
+        if callable(to_strip) and callable(to_frame):
+            sx_s, sy_s = to_strip(sx, sy)
+            dx_s, dy_s = cx - sx_s, cy - sy_s
+            if abs(dx_s) <= 24.0 and abs(dy_s) <= 24.0:
+                return
+            ex, ey = to_frame(sx_s + dx_s, sy_s + dy_s)
+        else:
+            sx_nat = unsquash_x(sx, hs)
+            dx_nat, dy_s = cx - sx_nat, cy - sy
+            if abs(dx_nat) <= 24.0 and abs(dy_s) <= 24.0:
+                return
+            ex, ey = sx + dx_nat * hs, sy + dy_s
         fh, fw = frame.shape[:2]
-        ex = min(max(sx + dx_nat * hs, 8.0), float(fw) - 8.0)
-        ey = min(max(sy + dy, 8.0), float(fh) - 8.0)
+        ex = min(max(ex, 8.0), float(fw) - 8.0)
+        ey = min(max(ey, 8.0), float(fh) - 8.0)
         runtime.swipe(int(round(sx)), int(round(sy)), int(round(ex)), int(round(ey)),
                       duration_ms=280, post_delay=0.22)
 
@@ -870,6 +882,7 @@ def reprobe_player_on_map(
             hint_pano_xy=(predicted_xy if use_hint else None),
             min_conf=(min_conf if relaxed_conf is None else float(relaxed_conf)),
             fallback_yaw_deg=fallback_yaw_deg,
+            horizontal_scale=hs,
         )
         if det is not None and det.pano_xy is not None:
             last_state = f"hit:{det.source}"

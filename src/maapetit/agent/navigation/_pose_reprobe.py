@@ -247,8 +247,12 @@ def locate_player_on_pano_detailed(
     rx, ry = float(vp_roi[0]), float(vp_roi[1])
     sc = pano_cache.effective_strip_scale() if hasattr(pano_cache, 'effective_strip_scale') else float(pano_cache.scale)
     unwarp_raw = (pano_cache.meta or {}).get("unwarp")
-    # 定位结果是压缩归一化帧坐标，而全景视口/条带在去压缩的自然比例空间，投影前先还原 x。
-    foot_nat = (unsquash_x(res.foot_xy[0], hs), float(res.foot_xy[1]))
+    # 定位结果是当前压缩帧坐标，投影前统一换算到建图条带空间（跨比例复用也成立）。
+    to_strip = getattr(pano_cache, "frame_xy_to_strip_xy", None)
+    foot_nat = (
+        to_strip(*res.foot_xy) if callable(to_strip)
+        else (unsquash_x(res.foot_xy[0], hs), float(res.foot_xy[1]))
+    )
     # M 图默认落在全岛中心，而 `hint_pano_xy` 是玩家预测点：用帧内脚底像素先换算视口中心，
     # 否则玩家在南北远端时搜峰窗会整体偏出真实视口（Carbon B4）。
     match_hint = hint_pano_xy
@@ -296,7 +300,10 @@ def locate_player_on_pano_detailed(
 
     cands_p: list[tuple[str, float, float]] = []
     for candidate in res.candidates:
-        cand_nat = (unsquash_x(candidate.foot_xy[0], hs), float(candidate.foot_xy[1]))
+        cand_nat = (
+            to_strip(*candidate.foot_xy) if callable(to_strip)
+            else (unsquash_x(candidate.foot_xy[0], hs), float(candidate.foot_xy[1]))
+        )
         cx, cy = _project_point_to_pano(
             cand_nat, rx, ry, h_rect, sc, mat, viewport_roi=vp_roi, unwarp_spec=unwarp_raw,
         )

@@ -17,6 +17,7 @@ import cv2
 import numpy as np
 
 from maapetit.agent.game_view import click_hud, click_natural, horizontal_scale_of, panel_roi
+from maapetit.agent.vision import anisotropic_scale
 from maapetit.agent.img_types import Frame
 from maapetit.agent.task_control import TaskStopped
 
@@ -528,13 +529,13 @@ def start_map_tracking(
         loader = _default_load_bgr if load_bgr_fn is None else load_bgr_fn
         matcher = _default_match_template if match_template_fn is None else match_template_fn
         tpl = loader(tpl_rel)
-        # 21:9 下头像栏左锚定：把参考 ROI 与模板按横向压缩比映射后再匹配。
-        hit = matcher(
-            frame, tpl, MAP_PORTRAITS_ROI if hs >= 0.999 else _left_scaled_roi(MAP_PORTRAITS_ROI, hs),
-            threshold=0.80,
-        )
+        # 21:9 下头像栏左锚定：参考 ROI 与模板都要按横向压缩比映射后再匹配。
+        # matcher 返回的 hit 已是压缩帧坐标，直接 click，不能再次 click_natural。
+        roi = MAP_PORTRAITS_ROI if hs >= 0.999 else _left_scaled_roi(MAP_PORTRAITS_ROI, hs)
+        tpl_use = anisotropic_scale(tpl, scale_x=hs) if (tpl is not None and hs < 0.999) else tpl
+        hit = matcher(frame, tpl_use, roi, threshold=0.80)
         if hit is not None:
-            click_natural(runtime, hit[0], hit[1], post_delay=0.6)
+            runtime.click(hit[0], hit[1], post_delay=0.6)
             check = runtime.capture()
             if (
                 runtime.find_text(names, roi=MAP_SELECTED_NAME_ROI, frame=check) is not None

@@ -189,7 +189,7 @@ export function MinimapToolbarButtons({ desktopHeaderMode = false }: { desktopHe
     <ButtonGroup ariaLabel={t('minimap.toggleTitle')}>
       <button
         type="button"
-        disabled={busy}
+        aria-disabled={busy}
         onClick={() => void handleToggleWindow()}
         className={clsx(
           desktopHeaderMode
@@ -213,12 +213,12 @@ export function MinimapToolbarButtons({ desktopHeaderMode = false }: { desktopHe
       </button>
       <button
         type="button"
-        disabled={busy || !visible}
+        disabled={!visible}
+        aria-disabled={busy || !visible}
         onClick={() => void handleToggleEdit()}
         className={clsx(
           desktopHeaderMode ? 'mp-btn mp-btn-sm mp-header-icon-action' : 'p-1.5 rounded-lg text-sm transition-colors',
-          busy && 'opacity-60',
-          !visible && 'opacity-45 cursor-not-allowed',
+          busy ? 'opacity-60' : !visible ? 'opacity-45 cursor-not-allowed' : '',
           editing
             ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
             : !desktopHeaderMode && 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
@@ -233,12 +233,12 @@ export function MinimapToolbarButtons({ desktopHeaderMode = false }: { desktopHe
       </button>
       <button
         type="button"
-        disabled={busy || !visible}
+        disabled={!visible}
+        aria-disabled={busy || !visible}
         onClick={() => void handleToggleWindowMode()}
         className={clsx(
           desktopHeaderMode ? 'mp-btn mp-btn-sm mp-header-icon-action' : 'p-1.5 rounded-lg text-sm transition-colors',
-          busy && 'opacity-60',
-          !visible && 'opacity-45 cursor-not-allowed',
+          busy ? 'opacity-60' : !visible ? 'opacity-45 cursor-not-allowed' : '',
           isWindowed
             ? 'bg-indigo-500/20 text-indigo-600 dark:text-indigo-300'
             : !desktopHeaderMode && 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',

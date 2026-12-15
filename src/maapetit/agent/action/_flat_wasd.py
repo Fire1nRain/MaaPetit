@@ -88,6 +88,11 @@ def _crop(frame: Frame, horizontal_scale: float = 1.0) -> Frame:
     return frame[y1:y2, x1:x2].copy()
 
 
+def should_build_crop_valid_mask(tile_h: int) -> bool:
+    """扩展南界的瓦片（>=440px 高）才含左下角页签条；21:9 去压缩后瓦片更宽，不能用宽高比判定。"""
+    return int(tile_h) >= 440
+
+
 def _build_crop_valid_mask(tile_w: int, tile_h: int, horizontal_scale: float = 1.0) -> Frame | None:
     """生成单张裁剪瓦片内的 HUD 排除掩膜（255=纯净地图，0=左下角固定页签条）。"""
     if tile_w <= 0 or tile_h <= 0:
@@ -382,8 +387,9 @@ def stitch_wasd(rows: Sequence[Sequence[Frame]], pano_cache: Any, runtime: Any =
     _log(runtime, f"平面拼接开始：{len(rows)} 行 / {total} 张，执行透视矫正 + 全局平差 + DP 接缝合成…")
     th0, tw0 = rows[0][0].shape[:2]
     hs = horizontal_scale_of(runtime) if runtime is not None else 1.0
-    # 兼容旧版 404px 高裁剪瓦片（y2=0.68 无页签遮挡）：仅对扩展南界的 >=450px 高瓦片启用左下角页签掩膜。
-    tile_vm = _build_crop_valid_mask(tw0, th0, hs) if (th0 / max(1.0, float(tw0))) >= 0.40 else None
+    # 兼容旧版 404px 高裁剪瓦片（y2=0.68 无页签遮挡）：按绝对高度判定，
+    # 21:9 去压缩后瓦片约 1567×501（宽高比 0.32），旧比例门槛会永远为 False。
+    tile_vm = _build_crop_valid_mask(tw0, th0, hs) if should_build_crop_valid_mask(th0) else None
     try:
         pano, valid_mask, summary = stitch_serpentine_rows(
             rows, phase_response_min=_PHASE_RESPONSE_MIN, tile_valid_mask=tile_vm,
@@ -414,6 +420,12 @@ def stitch_wasd(rows: Sequence[Sequence[Frame]], pano_cache: Any, runtime: Any =
             "rows": float(len(summary["row_ids"])),
         },
     }
+    # 必须落盘参考视口，否则 21:9 下已扩宽到 1560 的 viewport_roi 会在重载时被二次扩宽。
+    ref_roi = getattr(pano_cache, "_ref_viewport_roi", None)
+    if not (isinstance(ref_roi, (list, tuple)) and len(ref_roi) == 4):
+        ref_roi = getattr(getattr(pano_cache, "config", None), "viewport_roi", None)
+    if isinstance(ref_roi, (list, tuple)) and len(ref_roi) == 4:
+        meta["viewport_roi_ref"] = [int(v) for v in ref_roi]
     if hs < 0.999:
         meta["capture_horizontal_scale"] = round(hs, 4)
     if valid_mask is not None:
@@ -431,4 +443,4 @@ def stitch_wasd(rows: Sequence[Sequence[Frame]], pano_cache: Any, runtime: Any =
     return True
 
 
-__all__ = ["capture_wasd", "dump_scan_tiles", "prepare_map", "stitch_wasd"]
+__all__ = ["capture_wasd", "dump_scan_tiles", "prepare_map", "should_build_crop_valid_mask", "stitch_wasd"]

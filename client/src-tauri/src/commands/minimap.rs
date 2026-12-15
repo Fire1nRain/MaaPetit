@@ -239,6 +239,11 @@ fn ensure_minimap_window(app: &AppHandle, state: &Arc<MinimapState>, geom: Optio
         log::error!("{}", msg);
         msg
     })?;
+    // 建窗期间主窗口可能已被销毁：二次检查，避免留下孤儿 WebView 阻止进程退出。
+    if state.app_exiting.load(Ordering::SeqCst) {
+        let _ = win.destroy();
+        return Err("应用正在退出，已撤销新建的悬浮小地图窗口".into());
+    }
     apply_window_appearance(&win, &window_mode, edit_mode, allow_capture);
 
     let app_cb = app.clone();

@@ -10,13 +10,17 @@ import numpy as np
 
 from maapetit.agent.game_view import (
     desquash_frame,
+    ocr_roi,
     hud_roi,
     natural_roi,
     natural_viewport_roi,
     squash_x,
     unsquash_x,
 )
+from maapetit.agent.action._flat_wasd import should_build_crop_valid_mask
 from maapetit.agent.navigation.map_panorama import IslandPanoramaCache
+from maapetit.agent.navigation.map_player_locator import _build_valid_mask, _map_hud_rect_norm
+from maapetit.agent.navigation.map_return import find_nearest_map_coast_bearing
 from maapetit.agent.navigation.odometry import VisualOdometry2D
 from maapetit.agent.navigation.player_locator import (
     compute_directed_swipes,
@@ -180,3 +184,74 @@ class TestUltrawideVisualOdometry(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestReviewRegressions(unittest.TestCase):
+    def test_ocr_roi_forces_explicit_anchor_and_supports_legacy_callbacks(self):
+        calls: list[dict[str, object]] = []
+
+        def modern(**kwargs: object) -> list[object]:
+            calls.append(kwargs)
+            return []
+
+        ocr_roi(modern, roi=(1, 2, 3, 4), frame=np.zeros((2, 2, 3), dtype=np.uint8), anchor="world")
+        self.assertEqual(calls[-1]["anchor"], "world")
+
+        legacy_calls: list[tuple[object, object]] = []
+
+        def legacy(*, roi: object, frame: object) -> list[object]:
+            legacy_calls.append((roi, frame))
+            return []
+
+        ocr_roi(legacy, roi=(1, 2, 3, 4), frame=np.zeros((2, 2, 3), dtype=np.uint8), anchor="world")
+        self.assertEqual(len(legacy_calls), 1)
+
+    def test_cross_scale_cache_canonicalises_current_frame_strip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pc = IslandPanoramaCache(cache_dir=tmp)
+            meta = {
+                "capture_horizontal_scale": 1.0, "viewport_roi_ref": [90, 72, 1120, 398],
+                "tile_w": 1120, "tile_h": 398,
+            }
+            pc.restore_geometry(meta)
+            self.assertAlmostEqual(pc.horizontal_scale, 1.0)
+            # 16:9 建图缓存，21:9 屏幕运行：条带按建图尺寸归一化，不能二次扩宽。
+            pc.bind_runtime_scale(H_SCALE)
+            strip = pc.crop_map_strip(np.zeros((720, 1280, 3), dtype=np.uint8))
+            self.assertEqual(strip.shape[:2], (398, 1120))
+            sx, sy = pc.frame_xy_to_strip_xy(640, 270)
+            self.assertAlmostEqual(sx, 643.0, delta=3.0)
+            self.assertAlmostEqual(sy, 270.0, delta=1.0)
+            fx, fy = pc.strip_xy_to_frame_xy(sx, sy)
+            self.assertAlmostEqual(fx, 640.0, delta=1.0)
+            self.assertAlmostEqual(fy, 270.0, delta=1.0)
+
+    def test_wasd_valid_mask_gate_uses_absolute_tile_height(self):
+        self.assertFalse(should_build_crop_valid_mask(404))
+        self.assertTrue(should_build_crop_valid_mask(501))
+        mask = _build_valid_mask(501, 1567, apply_hud_mask=True, horizontal_scale=H_SCALE)
+        # 左下页签条在自然帧上仍只占参考 0.36*1280 ≈ 461 px，而非 0.36*1720 ≈ 619 px。
+        zero_cols = np.where(mask[350, :] == 0)[0]
+        self.assertGreater(zero_cols.size, 300)
+        self.assertLess(zero_cols.size, 520)
+
+    def test_hud_exclusion_non_edge_entry_is_scaled_in_natural_frame(self):
+        rect = (0.030, 0.675, 0.390, 0.790)
+        mapped = _map_hud_rect_norm(rect, H_SCALE)
+        self.assertAlmostEqual(mapped[0], 0.030 * H_SCALE, places=4)
+        self.assertAlmostEqual(mapped[2], 0.390 * H_SCALE, places=4)
+        mask = _build_valid_mask(720, NAT_W, apply_hud_mask=True, horizontal_scale=H_SCALE)
+        blocked_cols = np.where(mask[500, :] == 0)[0]
+        self.assertGreater(blocked_cols.size, 440)
+        self.assertLess(blocked_cols.size, 480)
+
+    def test_coast_bearing_sees_the_right_edge_only_on_ultrawide(self):
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        # 21:9 压缩帧右侧 1000..1279 的外海落在 16:9 视口 (96..995) 之外。
+        frame[120:430, 1000:] = (200, 100, 50)
+        self.assertIsNone(find_nearest_map_coast_bearing(frame, (640, 270), horizontal_scale=1.0))
+        hit = find_nearest_map_coast_bearing(frame, (640, 270), horizontal_scale=H_SCALE)
+        self.assertIsNotNone(hit)
+        self.assertGreater(hit["bearing_deg"], 45.0)
+        self.assertLess(hit["bearing_deg"], 135.0)
+        # 对外 coast_xy 仍是压缩帧坐标。
+        self.assertLessEqual(hit["coast_xy"][0], 1280.0)

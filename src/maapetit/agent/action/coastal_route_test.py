@@ -519,7 +519,7 @@ def run_coastal_route_test(
             waypoint_count=len(plan.waypoints), total_length_m=plan.total_length_m, reason="no_motion_driver",
         )
 
-    pano_cache, h_rect = _build_in_memory_pano_cache(pano, meta, store.root / "_tmp_coastal")
+    pano_cache, h_rect = _build_in_memory_pano_cache(pano, meta, store.root / "_tmp_coastal", runtime)
     pub = MinimapStatePublisher(cache_root=runtime_base)
     cwps = plan.waypoints
     n_cwp = len(cwps)

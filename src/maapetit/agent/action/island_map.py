@@ -27,7 +27,7 @@ from maapetit.agent.img_types import Frame, MaskBool, U8Array
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.diagnostics import diagnostic_image
-from maapetit.agent.game_view import click_hud, horizontal_scale_of, hud_roi
+from maapetit.agent.game_view import click_hud, horizontal_scale_of, ocr_roi
 from maapetit.agent.navigation.models import GameWindowClosed
 from maapetit.agent.task_control import TaskStopped
 from maapetit.agent.navigation.island_cache import (
@@ -118,9 +118,13 @@ def read_planet_name(runtime: Any, map_frame: Frame | None, *, horizontal_scale:
     ocr_fn = getattr(runtime, "ocr", None)
     if map_frame is None or not callable(ocr_fn):
         return "home"
-    hs = horizontal_scale_of(runtime) if horizontal_scale is None else float(horizontal_scale)
+    # ROI 锚定交给 Runtime.ocr；显式 horizontal_scale 仅为兼容旧调用签名。
+    del horizontal_scale
     try:
-        hits = ocr_fn(roi=hud_roi(PLANET_NAME_ROI, hs), frame=map_frame) or ()
+        # 传参考 ROI + HUD 锚，让 Runtime 只做一次 hud_roi 映射；手动映射后再走 auto 会二次偏移。
+        hits = ocr_roi(
+            ocr_fn, roi=PLANET_NAME_ROI, frame=map_frame, anchor="hud",
+        ) or ()
     except (TaskStopped, GameWindowClosed):
         raise
     except Exception:
@@ -143,7 +147,8 @@ def _read_self_name(runtime: Any, frame: Frame, pose: PlayerArrowPose | None) ->
     if pose is None or not callable(ocr_fn):
         return ""
     try:
-        hits = ocr_fn(roi=pose.name_roi, frame=frame) or ()
+        # pose.name_roi 已是压缩帧坐标，world 锚避免默认 auto 并集把识别框扩宽。
+        hits = ocr_roi(ocr_fn, roi=pose.name_roi, frame=frame, anchor="world") or ()
     except (TaskStopped, GameWindowClosed):
         raise
     except Exception:

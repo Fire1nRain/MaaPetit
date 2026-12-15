@@ -26,6 +26,7 @@ import numpy as np
 from maapetit.agent.game_view import (
     desquash_frame,
     hud_roi,
+    ocr_roi,
     natural_roi,
     natural_width,
 )
@@ -456,7 +457,8 @@ def _normalize_name(text: str | None) -> str:
 
 def _read_roi_text(ocr_fn: Callable[..., Any], bgr: Frame, roi: tuple[int, int, int, int]) -> str:
     try:
-        raw = ocr_fn(roi=roi, frame=bgr)
+        # name_roi 已是压缩帧坐标；world 锚避免 Runtime.ocr 默认 auto 二次偏移/扩框。
+        raw = ocr_roi(ocr_fn, roi=roi, frame=bgr, anchor="world")
     except TypeError:
         x, y, rw, rh = roi
         raw = ocr_fn(bgr[y : y + rh, x : x + rw])

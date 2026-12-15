@@ -92,17 +92,24 @@ def _detect_axis_period_and_lines(
 
 def measure_chunk_period_from_frame(
     bgr: Frame | None, *, period_min: float | None = None, period_max: float = 750.0,
+    horizontal_scale: float = 1.0,
 ) -> ChunkFrameMeasurement:
-    """从单帧最大缩放 M 图中量测绿色 16×16 区块网格的像素周期 `(chunk_dx_px, chunk_dy_px)` 与线位。"""
+    """量测压缩帧内绿色区块网格周期 `(chunk_dx_px, chunk_dy_px)`。
+
+    21:9 下横向周期被压扁为自然周期的 hs 倍，若仍用参考下限会把真实峰全部滤掉；
+    因此仅对 X 轴下限按 hs 放宽，Y 轴保持原阈值。返回值仍是压缩帧像素，
+    与 `solve_intersection_cell` 的逐轴换算约定一致。
+    """
     if bgr is None or getattr(bgr, "ndim", 0) != 3 or bgr.size == 0:
         return ChunkFrameMeasurement(None, None, (), ())
     h, w = int(bgr.shape[0]), int(bgr.shape[1])
+    hs = min(1.0, max(0.4, float(horizontal_scale)))
     p_min = float(period_min) if period_min is not None else max(64.0, min(220.0, min(h, w) / 6.0))
     mask = _extract_green_grid_mask(bgr)
     # 屏蔽顶部/底部 HUD 条避免误检，保留横向完整列投影与中部安全行投影。
     prof_x = mask[int(round(h * 0.08)) : int(round(h * 0.80)), :].mean(axis=0).astype(np.float32)
     prof_y = mask[:, int(round(w * 0.06)) : int(round(w * 0.96))].mean(axis=1).astype(np.float32)
-    dx, x_lines = _detect_axis_period_and_lines(prof_x, p_min, period_max)
+    dx, x_lines = _detect_axis_period_and_lines(prof_x, p_min * hs, period_max)
     dy, y_lines = _detect_axis_period_and_lines(prof_y, p_min, period_max)
     return ChunkFrameMeasurement(dx, dy, x_lines, y_lines)
 
@@ -213,7 +220,7 @@ def slide_to_map_edge(
     is_vertical = direction in ("north", "south")
     expected_sign = 1.0 if direction in ("north", "west") else -1.0
 
-    m0 = measure_chunk_period_from_frame(curr, period_min=period_min)
+    m0 = measure_chunk_period_from_frame(curr, period_min=period_min, horizontal_scale=horizontal_scale)
     dx_samples = [m0.chunk_dx_px] if m0.chunk_dx_px is not None else []
     dy_samples = [m0.chunk_dy_px] if m0.chunk_dy_px is not None else []
     sum_dx = sum_dy = 0.0
@@ -241,7 +248,7 @@ def slide_to_map_edge(
             sum_dx += mdx
             sum_dy += mdy
         curr = nxt
-        last_m = measure_chunk_period_from_frame(curr, period_min=period_min)
+        last_m = measure_chunk_period_from_frame(curr, period_min=period_min, horizontal_scale=horizontal_scale)
         if last_m.chunk_dx_px is not None:
             dx_samples.append(last_m.chunk_dx_px)
         if last_m.chunk_dy_px is not None:
@@ -513,7 +520,7 @@ class AxisIntersectionCalibrator:
             v_dir: Literal["north", "south"] = "south" if chosen_pair == "bottom_right" else "north"
             h_dir: Literal["west", "east"] = "east" if chosen_pair == "bottom_right" else "west"
 
-            start_m = measure_chunk_period_from_frame(aligned_frame, period_min=period_min)
+            start_m = measure_chunk_period_from_frame(aligned_frame, period_min=period_min, horizontal_scale=hs)
             v_slide = slide_to_map_edge(
                 runtime, aligned_frame, v_dir, max_steps=self.max_edge_steps,
                 edge_stop_px=self.edge_stop_px, settle_s=self.settle_s, period_min=period_min,

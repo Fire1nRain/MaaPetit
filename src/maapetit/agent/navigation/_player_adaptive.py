@@ -20,7 +20,7 @@ import unicodedata
 import cv2
 import numpy as np
 
-from maapetit.agent.game_view import desquash_frame, natural_roi, unsquash_x
+from maapetit.agent.game_view import desquash_frame, natural_roi, ocr_roi, unsquash_x
 from maapetit.agent.img_types import Frame
 from maapetit.agent.task_control import TaskStopped
 from .models import GameWindowClosed
@@ -110,11 +110,16 @@ def _wrap_ocr_natural(
     def _wrapped(*args: Any, **kwargs: Any) -> Any:
         roi = kwargs.pop("roi", None)
         kwargs.pop("frame", None)
+        # 外层 ROI 已经是压缩帧坐标；必须 world 锚，避免 Runtime.ocr 默认 auto 再次偏移并扩框。
+        kwargs.pop("anchor", None)
         if roi is not None:
             rx, ry, rw, rh = (int(v) for v in roi)
             x0 = int(round(rx * hs))
             x1 = max(x0 + 1, int(round((rx + rw) * hs)))
-            raw = ocr_fn(roi=(x0, ry, max(1, x1 - x0), rh), frame=squeezed_frame, **kwargs)
+            raw = ocr_roi(
+                ocr_fn, roi=(x0, ry, max(1, x1 - x0), rh),
+                frame=squeezed_frame, anchor="world", **kwargs,
+            )
             return _map_hits(raw)
         if kwargs or not args:
             return _map_hits(ocr_fn(frame=squeezed_frame, **kwargs))

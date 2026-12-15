@@ -46,6 +46,7 @@ from maapetit.agent.game_view import (
     horizontal_scale_of,
     hud_x,
     natural_viewport_roi,
+    unsquash_x,
 )
 
 PANO_VIEWPORT_ROI: tuple[int, int, int, int] = (90, 72, 1120, 398)
@@ -124,7 +125,10 @@ class IslandPanoramaCache:
         rx, ry, rw, rh = config.viewport_roi if viewport_roi is None else viewport_roi
         self._ref_viewport_roi = (int(rx), int(ry), int(rw), int(rh))
         self.viewport_roi = self._ref_viewport_roi
+        # horizontal_scale = 建图时的采集比例（决定全景/视口坐标系）；
+        # runtime_hs = 当前实时采集帧的比例（决定如何裁切/映射当前帧）。
         self.horizontal_scale = 1.0
+        self.runtime_hs = 1.0
         self.scale = float(max(0.2, min(1.0, config.scale if scale is None else scale)))
         self.pano_bgr: Frame | None = None
         self.pano_gray: Frame | None = None
@@ -181,10 +185,47 @@ class IslandPanoramaCache:
         )
 
     def bind_horizontal_scale(self, horizontal_scale: float) -> None:
-        """Bind the current capture's ultrawide squeeze so crops/matches share one geometry."""
+        """建图时绑定采集比例：全景几何与当前帧几何此时一致。"""
         scale = min(1.0, max(0.4, float(horizontal_scale)))
         self.horizontal_scale = scale
+        self.runtime_hs = scale
         self.viewport_roi = natural_viewport_roi(self._ref_viewport_roi, scale)
+
+    def bind_runtime_scale(self, horizontal_scale: float) -> None:
+        """只更新当前采集帧比例；已落盘的全景几何/单应矩阵保持建图时不变。"""
+        self.runtime_hs = min(1.0, max(0.4, float(horizontal_scale)))
+
+    def _canonical_strip_size(self) -> tuple[int, int]:
+        """当前缓存全景期望的条带尺寸（落盘 tile_w/tile_h 优先）。"""
+        md = self.meta if isinstance(self.meta, dict) else {}
+        tw = float(md.get("tile_w") or 0.0)
+        th = float(md.get("tile_h") or 0.0)
+        if tw >= 16.0 and th >= 16.0:
+            return (int(round(tw)), int(round(th)))
+        return (max(16, int(self.viewport_roi[2])), max(16, int(self.viewport_roi[3])))
+
+    def _runtime_viewport_roi(self, hs: float) -> tuple[int, int, int, int]:
+        return natural_viewport_roi(self._ref_viewport_roi, hs, width=max(1, int(round(1280 / hs))))
+
+    def frame_xy_to_strip_xy(self, frame_x: float, frame_y: float) -> tuple[float, float]:
+        """压缩归一化帧坐标 → 缓存条带（=全景建图时）坐标。"""
+        hs = min(1.0, max(0.4, float(self.runtime_hs)))
+        xv, yv, wv, hv = self._runtime_viewport_roi(hs)
+        cx, cy, cw, ch = self.viewport_roi
+        nat_x = unsquash_x(float(frame_x), hs)
+        return (
+            float(cx) + (nat_x - float(xv)) * float(cw) / max(1.0, float(wv)),
+            float(cy) + (float(frame_y) - float(yv)) * float(ch) / max(1.0, float(hv)),
+        )
+
+    def strip_xy_to_frame_xy(self, strip_x: float, strip_y: float) -> tuple[float, float]:
+        """缓存条带坐标 → 当前压缩归一化帧坐标（拖拽端点换算）。"""
+        hs = min(1.0, max(0.4, float(self.runtime_hs)))
+        xv, yv, wv, hv = self._runtime_viewport_roi(hs)
+        cx, cy, cw, ch = self.viewport_roi
+        nat_x = float(xv) + (float(strip_x) - float(cx)) * float(wv) / max(1.0, float(cw))
+        nat_y = float(yv) + (float(strip_y) - float(cy)) * float(hv) / max(1.0, float(ch))
+        return (nat_x * hs, nat_y)
 
     def restore_geometry(self, meta: dict[str, Any] | None) -> None:
         """从落盘 meta 恢复超宽屏几何（压缩系数与参考视口 ROI），供离线加载/内存重建使用。"""
@@ -194,6 +235,8 @@ class IslandPanoramaCache:
         except (TypeError, ValueError):
             saved_hs = 1.0
         self.horizontal_scale = min(1.0, max(0.4, saved_hs))
+        # 未显式绑定 runtime 时先按建图比例工作，保持旧调用方行为；运行时路径会再覆盖。
+        self.runtime_hs = self.horizontal_scale
         ref = md.get("viewport_roi_ref")
         if not (isinstance(ref, (list, tuple)) and len(ref) == 4):
             ref = md.get("viewport_roi")
@@ -207,7 +250,8 @@ class IslandPanoramaCache:
         21:9 归一化帧把地图视口横向压扁；先还原到自然比例（1px=1 参考像素），再按
         「贴左右屏边」的视口锚点裁切，得到与 16:9 同像素尺度的地图条带。
         """
-        hs = self.horizontal_scale if horizontal_scale is None else float(horizontal_scale)
+        hs = self.runtime_hs if horizontal_scale is None else float(horizontal_scale)
+        hs = min(1.0, max(0.4, float(hs)))
         h, w = bgr.shape[:2]
         img = bgr if (w == 1280 and h == 720) else cv2.resize(bgr, (1280, 720), interpolation=cv2.INTER_AREA)
         if hs < 0.999:
@@ -217,7 +261,14 @@ class IslandPanoramaCache:
             rx, ry, rw, rh = self._ref_viewport_roi
         fh, fw = img.shape[:2]
         x0, y0 = max(0, min(fw - 1, rx)), max(0, min(fh - 1, ry))
-        return img[y0 : max(y0 + 1, min(fh, y0 + rh)), x0 : max(x0 + 1, min(fw, x0 + rw))]
+        strip = img[y0 : max(y0 + 1, min(fh, y0 + rh)), x0 : max(x0 + 1, min(fw, x0 + rw))]
+        # 跨比例复用缓存时把当前帧条带归一化到建图时的 tile 尺寸，
+        # 这样 H_rect、模板匹配与全景坐标都停留在同一像素尺度。
+        tw, th = self._canonical_strip_size()
+        if strip.shape[1] != tw or strip.shape[0] != th:
+            interp = cv2.INTER_LINEAR if (tw > strip.shape[1] or th > strip.shape[0]) else cv2.INTER_AREA
+            strip = cv2.resize(strip, (tw, th), interpolation=interp)
+        return strip
 
     @overload
     @staticmethod

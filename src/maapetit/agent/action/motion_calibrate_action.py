@@ -116,6 +116,8 @@ def run_calibrate_motion(
     pano_cache._set_pano_images(pano)
     pano_cache.meta = dict(meta)
     pano_cache.restore_geometry(meta)
+    # 底图/单应矩阵停留在建图比例，当前帧裁切与定位改用实时采集比例。
+    pano_cache.bind_runtime_scale(horizontal_scale_of(runtime))
     h_rect = load_homography(meta, int(meta.get("tile_w", 1120) or 1120), int(meta.get("tile_h", 398) or 398))
     old_cal = sanitize_calibration_dict(store.load_calibration(found_id))
     self_name = _clean_player_name_token(str(old_cal.get("self_player_name") or ""), planet_name=planet_name) or load_player_name(store.root)

@@ -232,7 +232,7 @@ def _clamp_hs(horizontal_scale: float) -> float:
 
 
 def _map_hud_rect_norm(rect: tuple[float, float, float, float], horizontal_scale: float) -> tuple[float, float, float, float]:
-    """把 1280×720 参考帧归一化 HUD 排除区映射到 21:9 压缩归一化帧的归一化坐标。"""
+    """把参考 HUD 排除区映射到去压缩自然帧的归一化坐标（宽度 = 1280/hs）。"""
     hs = _clamp_hs(horizontal_scale)
     if hs >= 0.999:
         return rect
@@ -243,7 +243,8 @@ def _map_hud_rect_norm(rect: tuple[float, float, float, float], horizontal_scale
         return (rx0, ry0, min(1.0, rx1 * hs), ry1)
     if rx1 >= 1.0:
         return (max(0.0, 1.0 - (1.0 - rx0) * hs), ry0, rx1, ry1)
-    return rect
+    # 非贴边条目（如左下页签条）同样占固定参考像素宽度；不缩放会在自然帧上多屏蔽 ~170px 地图。
+    return (rx0 * hs, ry0, min(1.0, rx1 * hs), ry1)
 
 
 def _build_valid_mask(h: int, w: int, apply_hud_mask: bool, horizontal_scale: float = 1.0) -> Frame:
@@ -1131,7 +1132,11 @@ def locate_map_player(
             def _reader_squeezed(_frame: Frame, roi_xywh: tuple[int, int, int, int]) -> str | None:
                 rx, ry, rw, rh = roi_xywh
                 sq_roi = (int(round(rx * hs)), ry, max(1, int(round(rw * hs))), rh)
-                return ocr_reader(orig_frame, sq_roi)
+                # 已换算到压缩帧的 ROI 不能再走 Runtime.ocr 的默认 auto 并集锚点。
+                try:
+                    return ocr_reader(orig_frame, sq_roi, anchor="world")
+                except TypeError:
+                    return ocr_reader(orig_frame, sq_roi)
             reader = _reader_squeezed
 
     h_img, w_img = frame_bgr.shape[:2]

@@ -24,6 +24,7 @@ from maapetit.agent.game_view import (
     click_hud,
     click_natural,
     click_panel,
+    panel_roi,
     horizontal_scale_of,
     hud_x,
     scale_bottom_anchored_roi,
@@ -269,7 +270,8 @@ def _select_map_target(
             else None
         )
         if hit is not None:
-            click_natural(runtime, hit[0], hit[1], post_delay=0.6)
+            # 模板在压缩帧的 _left_scaled_roi 内匹配，hit 已是压缩帧坐标，不能再用 click_natural 压一次。
+            runtime.click(hit[0], hit[1], post_delay=0.6)
             check = runtime.capture()
             # 严格校验右侧已选名称命中目标或别名，防止模板误点邻近居民槽位却因出现「寻找友邻」误判选中。
             if runtime.find_text(names, roi=MAP_SELECTED_NAME_ROI, frame=check) is not None:
@@ -663,7 +665,15 @@ def _is_dialogue_open(
             )
             is not None
         )
-    return detector.has_bubble_body(frame, vertical_scale=vertical_scale)
+    rx, ry, rw, rh = panel_roi(DIALOGUE_BUBBLE_ROI, horizontal_scale)
+    box = frame[ry : ry + rh, rx : rx + rw]
+    if box.size == 0:
+        return False
+    b = box[:, :, 0].astype(np.int16)
+    g = box[:, :, 1].astype(np.int16)
+    r = box[:, :, 2].astype(np.int16)
+    cream = (r >= 220) & (g >= 210) & (b >= 175) & (r >= b)
+    return float(np.mean(cream)) >= 0.55
 
 
 def _is_dialogue_open_for_runtime(runtime: object, frame: Frame) -> bool:
@@ -734,7 +744,13 @@ class BeaconNavigator:
         if len(target_name) >= 3:
             keywords.append(target_name[:2])
             keywords.append(target_name[-2:])
-        return self.runtime.find_text(tuple(keywords), roi=pill_roi, frame=frame) is not None
+        try:
+            hit = self.runtime.find_text(
+                tuple(keywords), roi=pill_roi, frame=frame, anchor="world",
+            )
+        except TypeError:
+            hit = self.runtime.find_text(tuple(keywords), roi=pill_roi, frame=frame)
+        return hit is not None
 
     def _matches_target(self, frame: Frame, names: tuple[str, ...]) -> bool:
         if not names:

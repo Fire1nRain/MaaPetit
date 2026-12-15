@@ -1440,20 +1440,27 @@ html.dark .mp-welcome-prose a {
 .mp-btn-group > * + * {
   margin-left: -1px;
 }
-.mp-btn-group > :first-child {
+.mp-btn-group > :first-child:not(:last-child) {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
+  /* 激活态首按钮的右描边不能被相邻按钮盖住。 */
+  position: relative;
+  z-index: 1;
 }
-.mp-btn-group > :last-child {
+.mp-btn-group > :last-child:not(:first-child) {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
 }
 .mp-btn-group > :not(:first-child):not(:last-child) {
   border-radius: 0;
 }
-.mp-btn-group > :is(button, a):is(:hover, :focus-visible, :active) {
+.mp-btn-group > :is(button, a):not(:disabled):is(:hover, :active) {
   position: relative;
-  z-index: 1;
+  z-index: 2;
+}
+.mp-btn-group > :is(button, a):focus-visible {
+  position: relative;
+  z-index: 3;
 }
 
 /* Defensive custom chevron fallback if any native single-line <select> is rendered. */

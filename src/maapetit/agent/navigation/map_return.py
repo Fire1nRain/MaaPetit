@@ -27,6 +27,8 @@ from maapetit.agent.game_view import (
     hud_roi,
     hud_x,
     natural_viewport_roi,
+    squash_x,
+    unsquash_x,
 )
 from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.navigation import beacon_nav as _bn
@@ -355,10 +357,14 @@ def find_nearest_map_coast_bearing(
         return None
     if map_frame.shape[0] < 120 or map_frame.shape[1] < 160:
         return None
-    px, py = float(player_xy[0]), float(player_xy[1])
+    hs = _clamp_hs(horizontal_scale)
+    # 与 heading 估计保持一致：先在自然比例空间求方位，避免东西向距离被压扁 0.55 倍。
+    px, py = unsquash_x(float(player_xy[0]), hs), float(player_xy[1])
     img = map_frame if map_frame.shape[:2] == (720, 1280) else cv2.resize(map_frame, (1280, 720), interpolation=cv2.INTER_AREA)
+    if hs < 0.999:
+        img = desquash_frame(img, hs)
 
-    rx, ry, rw, rh = MAP_VIEWPORT_ROI
+    rx, ry, rw, rh = natural_viewport_roi(MAP_VIEWPORT_ROI, hs, width=img.shape[1])
     crop = img[ry : ry + rh, rx : rx + rw]
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
     hh, ss, vv = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
@@ -366,11 +372,11 @@ def find_nearest_map_coast_bearing(
     blue = (hh >= 86) & (hh <= 126) & (ss >= 55) & (vv >= 85) & (b_minus_r >= 18)
 
     # 屏蔽视口内固定 UI 角标（左上星球名、左下友邻标签栏），避免蓝色 UI 徽章被当作外海。
-    hs = _clamp_hs(horizontal_scale)
+    # 自然比例帧中左侧贴边 UI 仍在参考 x 上，无需再按 hs 缩放。
     ui_mask = np.zeros((rh, rw), dtype=bool)
-    ui_tl_x, ui_tl_y = max(0, int(round(hud_x(240, hs))) - rx), max(0, 95 - ry)
+    ui_tl_x, ui_tl_y = max(0, 240 - rx), max(0, 95 - ry)
     ui_mask[:ui_tl_y, :ui_tl_x] = True
-    ui_bl_x, ui_bl_y = max(0, int(round(hud_x(490, hs))) - rx), max(0, 480 - ry)
+    ui_bl_x, ui_bl_y = max(0, 490 - rx), max(0, 480 - ry)
     ui_mask[ui_bl_y:, :ui_bl_x] = True
     blue_u8 = (blue & (~ui_mask)).astype(np.uint8) * 255
     kernel = np.ones((3, 3), dtype=np.uint8)
@@ -417,8 +423,9 @@ def find_nearest_map_coast_bearing(
         cardinal = "south"
     else:
         cardinal = "west"
+    # coast_xy 对外仍保持压缩帧坐标契约，内部 dx/dy/bearing 用自然比例结果。
     return {
-        "coast_xy": (round(nx, 1), round(ny, 1)),
+        "coast_xy": (round(squash_x(nx, hs), 1), round(ny, 1)),
         "dx": round(dx, 1),
         "dy": round(dy, 1),
         "distance_px": round(dist, 1),
