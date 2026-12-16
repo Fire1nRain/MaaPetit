@@ -22,7 +22,7 @@ import math
 from pathlib import Path
 import time as wall_time
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, overload
 
 import cv2
 import numpy as np
@@ -63,6 +63,50 @@ PLAYER_SCREEN_CENTER = (640.0, 420.0)
 # A single cast may refine a stable gain by at most 3% per axis.  This applies
 # symmetrically: both suspicious increases and decreases are rejected.
 CAST_AIM_GUARDED_GAIN_TOLERANCE = 0.03
+
+
+def _clamp_horizontal_scale(value: Any) -> float:
+    try:
+        scale = float(value)
+    except (TypeError, ValueError):
+        return 1.0
+    return min(1.0, max(0.4, scale))
+
+
+@overload
+def coastal_reference_frame(frame: Frame, horizontal_scale: float = 1.0) -> Frame: ...
+
+
+@overload
+def coastal_reference_frame(frame: None, horizontal_scale: float = 1.0) -> None: ...
+
+
+def coastal_reference_frame(frame: Frame | None, horizontal_scale: float = 1.0) -> Frame | None:
+    """Map a normalized capture to the centred 16:9 reference view used by coastal vision.
+
+    On 21:9 the game renders a wider horizontal FOV while keeping the vertical FOV, so
+    `normalize()` squeezes the full width into 1280 px. The central 16:9 band has the same
+    vertical FOV and pixel scale as a native 16:9 capture; cropping that band and stretching
+    it back to the normalized size gives the exact 16:9 reference view. Every calibrated
+    ROI, template, AI model input and pixel threshold in coastal patrol then behaves
+    identically to 16:9. Returns the input unchanged on 16:9 / 16:10 captures.
+    """
+    if frame is None or getattr(frame, "size", 0) == 0:
+        return frame
+    if getattr(frame, "ndim", 0) not in (2, 3):
+        return frame
+    hs = _clamp_horizontal_scale(horizontal_scale)
+    if hs >= 0.999:
+        return frame
+    h, w = frame.shape[:2]
+    band_w = w * hs
+    left = (w - band_w) * 0.5
+    x0 = max(0, int(round(left)))
+    x1 = min(w, int(round(left + band_w)))
+    if x1 - x0 < 2:
+        return frame
+    interp = cv2.INTER_NEAREST if frame.ndim == 2 else cv2.INTER_LINEAR
+    return cv2.resize(frame[:, x0:x1], (w, h), interpolation=interp)
 
 _BOBBER_SCALES = (0.80, 0.88, 0.96, 1.0, 1.08, 1.16)
 _BOBBER_MATCH_THRESHOLD = 0.56
@@ -1886,6 +1930,7 @@ def segment_coastal_scene(
     *,
     tracker: CoastalAdaptiveTracker,
     use_ai: bool = True,
+    horizontal_scale: float = 1.0,
 ) -> tuple[Frame, Frame | None]:
     """Return `(ocean_mask, pier_mask)` using AI coastal segmentation when available.
 
@@ -1894,7 +1939,10 @@ def segment_coastal_scene(
     (including morning shallow-teal water while rejecting inland grass/snow/plazas)
     and wooden coastal piers/ramps for proactive obstacle bypass. Falls back cleanly
     to legacy OpenCV segmentation when `use_ai=False` or weights are absent.
+
+    Masks are returned in the centred 16:9 reference view when `horizontal_scale < 1`.
     """
+    bgr = coastal_reference_frame(bgr, horizontal_scale)
     if use_ai:
         seg_ai = get_coastal_segmenter()
         if seg_ai is not None:
@@ -1911,13 +1959,16 @@ def segment_open_ocean(
     *,
     tracker: CoastalAdaptiveTracker | None = None,
     use_ai: bool = True,
+    horizontal_scale: float = 1.0,
 ) -> Frame:
     """Return binary uint8 mask (0/255) of deep fish-bearing ocean water across lighting modes.
 
     Defaults to the bundled ONNX coastal segmentation model (`CoastalSegmenterAI`) when
     available, falling back to multi-tier OpenCV optical rules + cross-frame EMA tracking
-    when `use_ai=False` or ONNX weights are unavailable.
+    when `use_ai=False` or ONNX weights are unavailable. The mask is in the centred 16:9
+    reference view when `horizontal_scale < 1`.
     """
+    bgr = coastal_reference_frame(bgr, horizontal_scale)
     if use_ai:
         seg_ai = get_coastal_segmenter()
         if seg_ai is not None:
@@ -1975,6 +2026,7 @@ def extend_ocean_with_surf(
     ocean_mask: Frame,
     *,
     pier_mask: Frame | None = None,
+    horizontal_scale: float = 1.0,
 ) -> Frame:
     """Attach connected bright cool-white nearshore surf foam to `ocean_mask` for steering only.
 
@@ -1984,6 +2036,7 @@ def extend_ocean_with_surf(
     (within a bounded nearshore strip, excluding piers, warm dry sand, and the player avatar)
     keeps coastline steering on walkable sand instead of driving head-first into the water wall.
     """
+    bgr = coastal_reference_frame(bgr, horizontal_scale)
     if (
         bgr.size == 0
         or ocean_mask.size == 0
@@ -2516,13 +2569,17 @@ def detect_fish_shadows(
     exclude_xy: tuple[float, float] | None = None,
     pier_mask: Frame | None = None,
     use_ai: bool = True,
+    horizontal_scale: float = 1.0,
 ) -> list[FishShadow]:
     """Detect fish shadows, schools, and gold-rimmed fish across all weather/lighting modes.
 
     Defaults to the bundled ONNX YOLOv8n detector (`FishDetectorAI`) paired with the
     coastal ocean/pier segmentation guardrail when available, falling back to legacy
     multi-branch OpenCV contrast/hue heuristics when `use_ai=False` or weights are absent.
+    `ocean_mask` / `pier_mask` are expected in the centred 16:9 reference view when
+    `horizontal_scale < 1`; returned coordinates use that same view.
     """
+    bgr = coastal_reference_frame(bgr, horizontal_scale)
     h, w = bgr.shape[:2]
     if ocean_mask is not None:
         ocean = ocean_mask
@@ -3292,6 +3349,7 @@ def coastal_scene_motion(
     *,
     ocean_side: str | None,
     ocean_mask: Frame | None,
+    horizontal_scale: float = 1.0,
 ) -> float:
     """Measure static-shore scrolling speed in top-down view (immune to surf caustics).
 
@@ -3300,6 +3358,8 @@ def coastal_scene_motion(
     water and breaking surf waves beside a pier corner never mask a genuine movement stall.
     Falls back to Hann-windowed phase correlation on pure underwater shoals.
     """
+    prev = coastal_reference_frame(prev, horizontal_scale)
+    curr = coastal_reference_frame(curr, horizontal_scale)
     if prev is None or prev.shape != curr.shape:
         return 99.0
 
@@ -3349,6 +3409,7 @@ def extract_shore_features(
     frame: Frame,
     *,
     ocean_mask: Frame,
+    horizontal_scale: float = 1.0,
 ) -> ShoreFeatures:
     """Extract spatially bucketed ORB landmarks from static shore scenery.
 
@@ -3357,6 +3418,7 @@ def extract_shore_features(
     high-contrast floating quest beacon / NPC badge cannot dominate RANSAC odometry
     on smooth beaches.
     """
+    frame = coastal_reference_frame(frame, horizontal_scale)
     small = cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA)
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
     ocean_s = cv2.resize(ocean_mask, (640, 360), interpolation=cv2.INTER_NEAREST)
@@ -3838,8 +3900,10 @@ class CoastalVision:
         *,
         hint_xy: tuple[int, int] | None = None,
         vertical_scale: float = 1.0,
+        horizontal_scale: float = 1.0,
     ) -> CastReticle | None:
         """Locate and classify the fishing cast reticle."""
+        bgr = coastal_reference_frame(bgr, horizontal_scale)
         if vertical_scale != self._template_vertical_scale:
             self._load_templates(vertical_scale)
         h, w = bgr.shape[:2]
@@ -3941,8 +4005,17 @@ def detect_runtime_reticle(
     frame: Frame,
     *,
     hint_xy: tuple[int, int] | None = None,
+    horizontal_scale: float = 1.0,
 ) -> CastReticle | None:
     scale = runtime.capture_vertical_scale
+    hs = _clamp_horizontal_scale(horizontal_scale)
+    if hs < 0.999:
+        try:
+            return coastal.detect_cast_reticle(
+                frame, hint_xy=hint_xy, vertical_scale=scale, horizontal_scale=hs,
+            )
+        except TypeError:
+            pass
     return coastal.detect_cast_reticle(frame, hint_xy=hint_xy, vertical_scale=scale)
 
 
@@ -6572,6 +6645,7 @@ def aim_and_cast_reticle(
     adaptive_mode: CastMode | None = None,
     motion_lead: bool = False,
     unhide_upward_on_miss: bool = False,
+    horizontal_scale: float = 1.0,
 ) -> AimResult:
     """Hold Left Mouse Button and closed-loop steer the cast reticle onto a fish until solid HIT.
 
@@ -6651,7 +6725,17 @@ def aim_and_cast_reticle(
     missing_ret_streak = 0
     center_nudges_done = 0
 
+    hs = _clamp_horizontal_scale(horizontal_scale)
+    hs_kw: dict[str, Any] = {"horizontal_scale": hs} if hs < 0.999 else {}
+
     def _detect_reticle(img: Frame, hint: tuple[int, int] | None = None) -> CastReticle | None:
+        if hs_kw:
+            try:
+                return detect_runtime_reticle(
+                    coastal, runtime, img, hint_xy=hint, **hs_kw,
+                )
+            except TypeError:
+                pass
         return detect_runtime_reticle(coastal, runtime, img, hint_xy=hint)
 
     def _scan_fish(
@@ -6661,7 +6745,7 @@ def aim_and_cast_reticle(
     ) -> list[FishShadow]:
         nonlocal cached_ocean
         if fish_detector is not None:
-            fishes = fish_detector(img)
+            fishes = fish_detector(coastal_reference_frame(img, hs))
             if exclude_xy is not None and not first_live_snap:
                 # The broad glare mask can hide the very last correction. Keep
                 # confident model detections outside the bright center for adaptive pond casts.
@@ -6670,13 +6754,14 @@ def aim_and_cast_reticle(
                             and math.hypot(f.cx - exclude_xy[0], f.cy - exclude_xy[1]) >= 32)]
             return fishes
         if cached_ocean is None:
-            cached_ocean = segment_open_ocean(img, tracker=active_tracker)
+            cached_ocean = segment_open_ocean(img, tracker=active_tracker, **hs_kw)
         return detect_fish_shadows(
             img,
             ocean_mask=cached_ocean,
             tracker=active_tracker,
             max_y=COASTAL_FISH_MAX_Y if track_coastal_target or verify_fish_before_release else 575,
             exclude_xy=None if track_coastal_target and first_live_snap else exclude_xy,
+            **hs_kw,
         )
 
     plan: _ReleasePlan

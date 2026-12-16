@@ -24,6 +24,7 @@ import cv2
 import numpy as np
 
 from maapetit.agent.img_types import Frame
+from maapetit.agent.coastal_vision import coastal_reference_frame
 from maapetit.agent.daily.runtime import RESOURCE
 
 
@@ -311,10 +312,12 @@ class CoastalPierLocalizer:
         bgr: Frame,
         *,
         ocean_mask: Frame | None = None,
+        horizontal_scale: float = 1.0,
     ) -> _BevFeatures | None:
         atlas = self._atlas
         if not isinstance(atlas, _LoadedPierAtlas):
             return None
+        bgr = coastal_reference_frame(bgr, horizontal_scale)
         im = bgr if (bgr.shape[1] == 1280 and bgr.shape[0] == 720) else cv2.resize(bgr, (1280, 720))
         mask = np.full((720, 1280), 255, dtype=np.uint8)
         mask[:92, :180] = 0
@@ -455,6 +458,7 @@ class CoastalPierLocalizer:
         max_vo_hops: int = 10,
         vo_promote_dist_px: float = 65.0,
         vo_promote_yaw_deg: float = 15.0,
+        horizontal_scale: float = 1.0,
     ) -> tuple[PierPose | None, PierVoAnchor | None]:
         """Hybrid Atlas + same-lighting live BEV visual odometry 3-DOF pose estimation.
 
@@ -472,7 +476,9 @@ class CoastalPierLocalizer:
         if not isinstance(atlas, _LoadedPierAtlas) or bgr.size == 0:
             return (None, vo_anchor)
         with self._lock:
-            features = self._extract_bev_features(bgr, ocean_mask=ocean_mask)
+            features = self._extract_bev_features(
+                bgr, ocean_mask=ocean_mask, horizontal_scale=horizontal_scale,
+            )
             if features is None or len(features.pts) < min_inliers:
                 return (None, vo_anchor)
 
@@ -546,6 +552,7 @@ class CoastalPierLocalizer:
         hint_xy: tuple[float, float] | None = None,
         ocean_side: str,
         min_inliers: int = 10,
+        horizontal_scale: float = 1.0,
     ) -> PierPose | None:
         """Estimate exact player world pose `(x, y, yaw_deg)` in unified wooden-pier coordinates."""
         pose, _ = self.estimate_pose_tracked(
@@ -554,6 +561,7 @@ class CoastalPierLocalizer:
             ocean_side=ocean_side,
             vo_anchor=None,
             min_inliers=min_inliers,
+            horizontal_scale=horizontal_scale,
         )
         return pose
 
