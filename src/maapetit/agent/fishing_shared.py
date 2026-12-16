@@ -726,7 +726,9 @@ def settle_catch_outcome(
 ) -> SettleCatchOutcome:
     """Settle a completed reel (`new_catch` / `caught` / incomplete) without mutating harvest counters."""
     if reel_outcome == "new_catch":
-        catch_rarity, catch_badge_bgr = _fv.inspect_catch_toast_rarity(toast_frames)
+        catch_rarity, catch_badge_bgr = _fv.inspect_catch_toast_rarity(
+            toast_frames, horizontal_scale=_fv.runtime_horizontal_scale(runtime),
+        )
         catch_info = _fv.finish_catch_dialogue(
             runtime,
             vision,
@@ -755,7 +757,9 @@ def settle_catch_outcome(
         )
 
     if reel_outcome == "caught":
-        catch_rarity, catch_badge_bgr = _fv.inspect_catch_toast_rarity(toast_frames)
+        catch_rarity, catch_badge_bgr = _fv.inspect_catch_toast_rarity(
+            toast_frames, horizontal_scale=_fv.runtime_horizontal_scale(runtime),
+        )
         caught_name, caught_radiant = None, False
         if record_harvest or screenshot_dir is not None or detect_radiant:
             if not toast_frames:
@@ -911,6 +915,7 @@ def finish_cast_and_reel(
                     on_fatal=_on_fatal,
                     dismiss_overlay_fn=dismiss_overlay,
                 ),
+                horizontal_scale=_fv.runtime_horizontal_scale(runtime),
             )
         reel_outcome = reel_result.outcome
         red_pauses = reel_result.red_events

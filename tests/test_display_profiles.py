@@ -680,6 +680,95 @@ class TestUltrawideEndToEnd(unittest.TestCase):
         self.assertIsNotNone(hit)
         self.assertEqual(hit.label, "拾取")
 
+    def test_new_fish_dialogue_bubble_is_detected_in_the_centred_band(self):
+        """The cream new-catch bubble is a centred panel: 21:9 squeezes it towards the centre."""
+        base = DialogueDetector()
+        if not base.ready or base._quote_template is None:
+            self.skipTest("dialogue templates missing")
+        cases = [
+            ("typing", dict()),
+            ("teardrop", dict(arrow_name="continue_cream.png")),
+            ("waiting", dict(waiting_dots=True)),
+            ("choice", dict(choice_pill=True)),
+        ]
+        for expected_kind, kwargs in cases:
+            frame_16x9 = TestDisplayProfiles._compose_dialogue_16x9(base, **kwargs)
+            capture = self._capture_from_reference(frame_16x9)
+            viewport, _ = parse_game_frame(capture, DisplayProfile.ULTRAWIDE)
+            normalized = viewport.normalize(capture)
+            detector = DialogueDetector(
+                vertical_scale_fn=lambda: viewport.vertical_scale,
+                horizontal_scale_fn=lambda: viewport.horizontal_scale,
+            )
+            hit = detector.detect(normalized, include_waiting=True)
+            self.assertIsNotNone(hit, f"expected {expected_kind} hit on 21:9")
+            assert hit is not None
+            self.assertEqual(hit.kind, expected_kind)
+            if expected_kind == "waiting":
+                self.assertIsNone(detector.detect(normalized, include_waiting=False))
+            self.assertTrue(detector.has_bubble_body(normalized))
+
+    def test_catch_dialogue_ocr_uses_the_centred_panel_roi_on_ultrawide(self):
+        h_scale = 0.7442
+        seen: list[tuple[tuple[int, int, int, int], str]] = []
+
+        def ocr(*, roi, frame=None, anchor="auto"):
+            del frame
+            seen.append((tuple(roi), anchor))
+            rx, ry, _rw, _rh = roi
+            return [SimpleNamespace(text="第一次钓到了薄荷炫彩灯鱼。", box=(rx + 20, ry + 10, 260, 24), score=0.95)]
+
+        runtime = SimpleNamespace(
+            capture_vertical_scale=1.0,
+            capture_horizontal_scale=h_scale,
+            ocr=ocr,
+        )
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        info = fv_mod.recognize_catch_info(runtime, dialogue_frame=frame, live_fallback=False)
+        self.assertEqual(info.name, "薄荷炫彩灯鱼")
+        expected_roi = panel_roi(
+            scale_bottom_anchored_roi(fv_mod.DIALOGUE_TEXT_ROI, 1.0, pad_y=4),
+            h_scale,
+        )
+        self.assertEqual(seen[-1], (expected_roi, "world"))
+
+    def test_catch_toast_score_and_rarity_use_hud_anchor_on_ultrawide(self):
+        ref = np.full((720, 1280, 3), 180, dtype=np.uint8)
+        ref[388:434, 66:260] = (35, 35, 35)
+        for row in range(400, 422, 2):
+            ref[row, 72:160] = (248, 248, 248)
+        cv2.circle(ref, (43, 411), 20, (60, 166, 207), -1)
+        cv2.circle(ref, (43, 411), 20, (250, 250, 250), 2)
+        cv2.circle(ref, (43, 411), 10, (20, 20, 20), 2)
+        cv2.line(ref, (35, 405), (51, 417), (255, 255, 255), 2)
+        cv2.line(ref, (51, 405), (35, 417), (255, 255, 255), 2)
+        self.assertGreater(fv_mod.score_catch_toast_frame(ref), 0.0)
+        self.assertEqual(fv_mod.classify_catch_toast_rarity(ref)[0], "gold")
+
+        # Left-side toast keeps its distance to the left screen edge on 21:9.
+        patch = ref[370:470, 0:320]
+        big = cv2.resize(
+            patch,
+            (round(320 * self.UI_SCALE), round(100 * self.UI_SCALE)),
+            interpolation=cv2.INTER_CUBIC,
+        )
+        capture = np.full((1440, self.WIDTH, 3), 180, dtype=np.uint8)
+        top = round(370 * self.UI_SCALE)
+        capture[top:top + big.shape[0], 0:big.shape[1]] = big
+        viewport, _ = parse_game_frame(capture, DisplayProfile.ULTRAWIDE)
+        normalized = viewport.normalize(capture)
+        self.assertNotEqual(fv_mod.classify_catch_toast_rarity(normalized)[0], "gold")
+        self.assertGreater(
+            fv_mod.score_catch_toast_frame(normalized, horizontal_scale=viewport.horizontal_scale),
+            0.0,
+        )
+        self.assertEqual(
+            fv_mod.classify_catch_toast_rarity(normalized, horizontal_scale=viewport.horizontal_scale)[0],
+            "gold",
+        )
+
+
+
 
 
 class TestCoastalPatrolUltrawide(unittest.TestCase):

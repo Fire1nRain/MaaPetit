@@ -34,6 +34,7 @@ from maapetit.agent.game_keys import Binding
 from maapetit.agent.game_view import (
     DisplayProfile,
     GameFrameSizeError,
+    panel_roi,
     panel_x,
     require_game_frame,
     scale_bottom_anchored_roi,
@@ -519,7 +520,7 @@ class DialogueDetector:
         self._arrow_templates: list[tuple[str, Frame, Frame]] = []
         self._dots_templates: list[tuple[str, Frame, Frame]] = []
         self._interact_f_template: Frame | None = None
-        self._scaled_interact_f: dict[float, Frame] = {}
+        self._scaled_interact_f: dict[tuple[float, float], Frame] = {}
         self._scaled_templates: dict[
             tuple[float, float],
             tuple[
@@ -667,10 +668,14 @@ class DialogueDetector:
         vertical_scale: float = 1.0,
         horizontal_scale: float | None = None,
     ) -> tuple[float, float] | None:
-        quote_tpl, _, _ = self._templates_for_scale(vertical_scale, horizontal_scale=horizontal_scale)
+        h_scale = self._resolve_horizontal_scale(horizontal_scale)
+        quote_tpl, _, _ = self._templates_for_scale(vertical_scale, horizontal_scale=h_scale)
         if quote_tpl is None:
             return None
-        qx, qy, qw, qh = scale_bottom_anchored_roi(QUOTE_ROI, vertical_scale, pad_y=4)
+        qx, qy, qw, qh = panel_roi(
+            scale_bottom_anchored_roi(QUOTE_ROI, vertical_scale, pad_y=4),
+            h_scale,
+        )
         crop = frame[qy : qy + qh, qx : qx + qw]
         _, bgr, alpha = quote_tpl
         sq, cc = self._match_masked(crop, bgr, alpha)
@@ -679,8 +684,16 @@ class DialogueDetector:
         return None
 
     @staticmethod
-    def _has_cream_bubble_body(frame: Frame, *, vertical_scale: float = 1.0) -> bool:
-        x, y, w, h = scale_bottom_anchored_roi(BUBBLE_INTERIOR_ROI, vertical_scale)
+    def _has_cream_bubble_body(
+        frame: Frame,
+        *,
+        vertical_scale: float = 1.0,
+        horizontal_scale: float = 1.0,
+    ) -> bool:
+        x, y, w, h = panel_roi(
+            scale_bottom_anchored_roi(BUBBLE_INTERIOR_ROI, vertical_scale),
+            horizontal_scale,
+        )
         box = frame[y : y + h, x : x + w]
         b = box[:, :, 0].astype(np.int16)
         g = box[:, :, 1].astype(np.int16)
@@ -799,7 +812,11 @@ class DialogueDetector:
         Uses both animation-invariant blob geometry (3 aligned dots inside the
         blank bottom-center strip of the bubble) and the `continue_dots.png` template.
         """
-        bx, by, bw, bh = scale_bottom_anchored_roi((610, 666, 62, 22), vertical_scale, pad_y=3)
+        h_scale = self._resolve_horizontal_scale(horizontal_scale)
+        bx, by, bw, bh = panel_roi(
+            scale_bottom_anchored_roi((610, 666, 62, 22), vertical_scale, pad_y=3),
+            h_scale,
+        )
         crop = frame[by : by + bh, bx : bx + bw]
         b = crop[:, :, 0].astype(np.int16)
         g = crop[:, :, 1].astype(np.int16)
@@ -807,49 +824,66 @@ class DialogueDetector:
         diff = np.maximum(np.maximum(np.abs(b - 212), np.abs(g - 234)), np.abs(r - 236))
         min_dh = max(5, int(round(8 * vertical_scale)))
         max_dh = max(min_dh + 4, int(round(18 * vertical_scale)))
-        min_area = max(24, int(round(50 * vertical_scale)))
+        min_dw = max(4, int(round(8 * h_scale)))
+        max_dw = max(min_dw + 2, int(round(18 * h_scale)))
+        min_area = max(16, int(round(50 * vertical_scale * h_scale)))
         count, _, stats, _ = cv2.connectedComponentsWithStats((diff > 25).astype(np.uint8))
         dots = [
             (stats[i][0], stats[i][1], stats[i][2], stats[i][3])
             for i in range(1, count)
-            if 8 <= stats[i][2] <= 18 and min_dh <= stats[i][3] <= max_dh and stats[i][4] >= min_area
+            if min_dw <= stats[i][2] <= max_dw and min_dh <= stats[i][3] <= max_dh and stats[i][4] >= min_area
         ]
         if len(dots) >= 3:
             ys = [d[1] for d in dots]
             if max(ys) - min(ys) <= 4:
                 return True
 
-        dx, dy, dw, dh = scale_bottom_anchored_roi(DOTS_ROI, vertical_scale, pad_y=4)
+        dx, dy, dw, dh = panel_roi(
+            scale_bottom_anchored_roi(DOTS_ROI, vertical_scale, pad_y=4),
+            h_scale,
+        )
         dots_crop = frame[dy : dy + dh, dx : dx + dw]
-        _, _, dots_templates = self._templates_for_scale(vertical_scale, horizontal_scale=horizontal_scale)
+        _, _, dots_templates = self._templates_for_scale(vertical_scale, horizontal_scale=h_scale)
         for _, bgr, alpha in dots_templates:
             sq, cc = self._match_masked(dots_crop, bgr, alpha)
             if sq >= DOTS_SQ_THRESHOLD and cc >= DOTS_CC_THRESHOLD:
                 return True
         return False
 
-    def _interact_f_for_scale(self, vertical_scale: float) -> Frame | None:
+    def _interact_f_for_scale(
+        self,
+        vertical_scale: float,
+        horizontal_scale: float = 1.0,
+    ) -> Frame | None:
         tpl = self._interact_f_template
         if tpl is None:
             return None
-        if abs(vertical_scale - 1.0) < 1e-6:
+        if abs(vertical_scale - 1.0) < 1e-6 and abs(horizontal_scale - 1.0) < 1e-6:
             return tpl
+        key = (vertical_scale, round(horizontal_scale, 4))
         cache = self._scaled_interact_f
-        cached = cache.get(vertical_scale)
+        cached = cache.get(key)
         if cached is not None:
             return cached
         th, tw = tpl.shape[:2]
         sh = max(2, int(round(th * vertical_scale)))
-        if sh == th:
+        sw = max(2, int(round(tw * horizontal_scale)))
+        if sh == th and sw == tw:
             return tpl
-        interp = cv2.INTER_AREA if sh < th else cv2.INTER_LINEAR
-        scaled = np.ascontiguousarray(cv2.resize(tpl, (tw, sh), interpolation=interp))
+        interp = cv2.INTER_AREA if (sh < th or sw < tw) else cv2.INTER_LINEAR
+        scaled = np.ascontiguousarray(cv2.resize(tpl, (sw, sh), interpolation=interp))
         if len(cache) >= 8:
             cache.clear()
-        cache[vertical_scale] = scaled
+        cache[key] = scaled
         return scaled
 
-    def _has_interact_f_prompt(self, frame: Frame, *, vertical_scale: float = 1.0) -> bool:
+    def _has_interact_f_prompt(
+        self,
+        frame: Frame,
+        *,
+        vertical_scale: float = 1.0,
+        horizontal_scale: float = 1.0,
+    ) -> bool:
         """Return True when the overworld `[F]` interact prompt is already visible on screen.
 
         During the closing transition of a neighbor dialogue, the farewell bubble can linger
@@ -861,11 +895,11 @@ class DialogueDetector:
         raw_tpl = self._interact_f_template
         if raw_tpl is None:
             return False
-        scaled_tpl = self._interact_f_for_scale(vertical_scale)
+        scaled_tpl = self._interact_f_for_scale(vertical_scale, horizontal_scale)
         candidates = [scaled_tpl] if scaled_tpl is not None else []
         if raw_tpl is not scaled_tpl:
             candidates.append(raw_tpl)
-        fx, fy, fw, fh = DIALOGUE_INTERACT_F_ROI
+        fx, fy, fw, fh = panel_roi(DIALOGUE_INTERACT_F_ROI, horizontal_scale)
         crop = frame[fy : fy + fh, fx : fx + fw]
         for tpl in candidates:
             sq, cc, _, _ = PickupDetector._match_bgr(crop, tpl)
@@ -878,24 +912,28 @@ class DialogueDetector:
         frame: Frame | None,
         *,
         vertical_scale: float | None = None,
+        horizontal_scale: float | None = None,
     ) -> bool:
         """Return True when the warm-cream dialogue bubble interior with text ink is visible."""
         if frame is None or frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
             return False
         v_scale = self._resolve_vertical_scale(vertical_scale)
-        return self._has_cream_bubble_body(frame, vertical_scale=v_scale)
+        h_scale = self._resolve_horizontal_scale(horizontal_scale)
+        return self._has_cream_bubble_body(frame, vertical_scale=v_scale, horizontal_scale=h_scale)
 
     def has_overworld_interact_f(
         self,
         frame: Frame | None,
         *,
         vertical_scale: float | None = None,
+        horizontal_scale: float | None = None,
     ) -> bool:
         """Return True when an overworld `[F]` interact prompt is visible on screen."""
         if frame is None or frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
             return False
         v_scale = self._resolve_vertical_scale(vertical_scale)
-        return self._has_interact_f_prompt(frame, vertical_scale=v_scale)
+        h_scale = self._resolve_horizontal_scale(horizontal_scale)
+        return self._has_interact_f_prompt(frame, vertical_scale=v_scale, horizontal_scale=h_scale)
 
     def find_choice_pills(
         self,
@@ -923,12 +961,12 @@ class DialogueDetector:
             return None
         v_scale = self._resolve_vertical_scale(vertical_scale)
         h_scale = self._resolve_horizontal_scale(horizontal_scale)
-        if not self._has_cream_bubble_body(frame, vertical_scale=v_scale):
+        if not self._has_cream_bubble_body(frame, vertical_scale=v_scale, horizontal_scale=h_scale):
             return None
         quote_scores = self._match_bubble_quote(frame, vertical_scale=v_scale, horizontal_scale=h_scale)
         if self._quote_template is not None and quote_scores is None:
             return None
-        if self._has_interact_f_prompt(frame, vertical_scale=v_scale):
+        if self._has_interact_f_prompt(frame, vertical_scale=v_scale, horizontal_scale=h_scale):
             return None
         # Return choice pills first so Exploration can click or pause per user setting.
         pills = self._find_choice_pills(frame, vertical_scale=v_scale, horizontal_scale=h_scale)
@@ -948,7 +986,10 @@ class DialogueDetector:
                 return DialogueHit("waiting", "continue_dots.png", 1.0, 1.0)
             return None
 
-        ax, ay, aw, ah = scale_bottom_anchored_roi(ARROW_ROI, v_scale, pad_y=4)
+        ax, ay, aw, ah = panel_roi(
+            scale_bottom_anchored_roi(ARROW_ROI, v_scale, pad_y=4),
+            h_scale,
+        )
         arrow_crop = frame[ay : ay + ah, ax : ax + aw]
         _, arrow_templates, _ = self._templates_for_scale(v_scale, horizontal_scale=h_scale)
         best_arrow: DialogueHit | None = None
@@ -1599,6 +1640,7 @@ class Exploration(Runtime):
             detect_reticle=detect_reticle,
             reel_timeout=45.0,
             allow_background=not adapter.capture_requires_foreground,
+            horizontal_scale=self.capture_horizontal_scale,
         )
 
     def _pickup_filter_config(self) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
@@ -2505,7 +2547,10 @@ class Exploration(Runtime):
                                         wait_for_catch_dialogue_settle,
                                     )
 
-                                    catch_rarity, _ = inspect_catch_toast_rarity(result.catch_toast_frames)
+                                    catch_rarity, _ = inspect_catch_toast_rarity(
+                                        result.catch_toast_frames,
+                                        horizontal_scale=self.capture_horizontal_scale,
+                                    )
                                     settled_dialogue = result.dialogue_frame
                                     if (
                                         result.outcome == "new_catch"
