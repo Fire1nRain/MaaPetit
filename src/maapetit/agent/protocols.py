@@ -158,6 +158,7 @@ class CoastalVisionProtocol(Protocol):
         *,
         hint_xy: tuple[int, int] | None = None,
         vertical_scale: float = 1.0,
+        horizontal_scale: float = 1.0,
     ) -> CastReticle | None: ...
 
 

@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import math
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import cv2
 import numpy as np
@@ -418,15 +418,30 @@ def find_nearest_map_coast_bearing(
     }
 
 
+def _clamp_horizontal_scale(value: Any) -> float:
+    try:
+        hs = float(value)
+    except (TypeError, ValueError):
+        return 1.0
+    return min(1.0, max(0.4, hs))
+
+
+def _hs_kwargs(hs: float) -> dict[str, Any]:
+    """Only forward the ultrawide kwarg when it applies (keeps 16:9 call signatures intact)."""
+    return {"horizontal_scale": hs} if hs < 0.999 else {}
+
+
 def make_coast_visible_checker(
     ocean_fn: Callable[[Frame], Frame],
     *,
     min_lower_ratio: float = LOWER_COAST_MIN_RATIO,
     lower_start_frac: float = LOWER_COAST_START_FRAC,
     confirm_frames: int = LOWER_COAST_CONFIRM_FRAMES,
+    horizontal_scale: float = 1.0,
 ) -> Callable[[Frame], bool]:
     """构造返海提前停步检测器：仅评估下半屏近岸带（去天蓝）且要求连续多帧命中，防抬头平视误判天空/远海。"""
     need = max(1, int(confirm_frames))
+    hs = _clamp_horizontal_scale(horizontal_scale)
     streak = 0
 
     def _check(frame: Frame) -> bool:
@@ -445,9 +460,15 @@ def make_coast_visible_checker(
             streak = 0
             return False
         # 剔除高亮度浅天蓝区域（避免无 AI 分割或强反光抬头帧把天空/雾化远海误算为近岸海面）。
-        if frame.ndim == 3 and frame.shape[2] >= 3:
-            fy0 = max(0, min(frame.shape[0] - 1, int(round(frame.shape[0] * float(lower_start_frac)))))
-            lower_bgr = frame[fy0:, :]
+        # 21:9 下 ocean_fn 返回居中 16:9 参考视图掩码，天空过滤前需把原始帧映射到同一视图。
+        ref_frame = frame
+        if hs < 0.999 and frame.ndim == 3:
+            from maapetit.agent.coastal_vision import coastal_reference_frame
+
+            ref_frame = coastal_reference_frame(frame, hs)
+        if ref_frame.ndim == 3 and ref_frame.shape[2] >= 3:
+            fy0 = max(0, min(ref_frame.shape[0] - 1, int(round(ref_frame.shape[0] * float(lower_start_frac)))))
+            lower_bgr = ref_frame[fy0:, :]
             if lower_bgr.shape[:2] != lower_oc.shape:
                 lower_bgr = cv2.resize(lower_bgr, (ow, lower_oc.shape[0]), interpolation=cv2.INTER_NEAREST)
             lhsv = cv2.cvtColor(lower_bgr, cv2.COLOR_BGR2HSV)
@@ -905,6 +926,7 @@ def _scan_arrival_ocean_side(
     bearing: _MapCoastBearing | None,
     delta_deg: float | None,
     px_per_deg: float | None,
+    horizontal_scale: float = 1.0,
 ) -> str | None:
     """压回最俯视视角并按最近外海方位优先方向做满圈（12 步 ≈ 360°）扫海，命中即提前返回。"""
     from maapetit.agent.coastal_vision import detect_ocean_side, extend_ocean_with_surf
@@ -929,7 +951,11 @@ def _scan_arrival_ocean_side(
         chk = runtime.capture()
         if chk.size > 0:
             raw_oc = ocean_fn(chk)
-            eff_oc = extend_ocean_with_surf(chk, raw_oc) if chk.ndim == 3 and raw_oc.shape == chk.shape[:2] else raw_oc
+            eff_oc = (
+                extend_ocean_with_surf(chk, raw_oc, **_hs_kwargs(horizontal_scale))
+                if chk.ndim == 3 and raw_oc.shape == chk.shape[:2]
+                else raw_oc
+            )
             side = detect_ocean_side(chk, ocean_mask=eff_oc)
             if side in ("left", "right"):
                 return side
@@ -947,9 +973,10 @@ def _navigate_npc_coast_fallback(
     target_npc: str,
     timeout_s: float,
     ocean_fn: Callable[[Frame], Frame],
+    horizontal_scale: float = 1.0,
 ) -> bool:
     """在已开启友邻追踪标后执行导航返海；捕获 `NavigationError` 并始终释放输入。"""
-    coast_visible = make_coast_visible_checker(ocean_fn)
+    coast_visible = make_coast_visible_checker(ocean_fn, **_hs_kwargs(horizontal_scale))
     try:
         return bool(
             _bn.BeaconNavigator(runtime).navigate_to(
@@ -983,7 +1010,12 @@ def return_to_coast_via_map(
     map_open = False
     tracking_started = False
     updated_name: str | None = player_name
-    seg_call: Callable[[Frame], Frame] = segment_fn if segment_fn is not None else segment_open_ocean
+    hs = _clamp_horizontal_scale(getattr(runtime, "capture_horizontal_scale", 1.0))
+    seg_call: Callable[[Frame], Frame] = (
+        segment_fn
+        if segment_fn is not None
+        else (lambda f: segment_open_ocean(f, **_hs_kwargs(hs)))
+    )
 
     try:
         loc = locate_player_on_map_4way(runtime, player_name=player_name, max_swipes=max_swipes, close_on_finish=False)
@@ -1035,7 +1067,7 @@ def return_to_coast_via_map(
                         runtime,
                         adapter,
                         delta_deg=delta_deg,
-                        coast_visible_fn=make_coast_visible_checker(seg_call),
+                        coast_visible_fn=make_coast_visible_checker(seg_call, **_hs_kwargs(hs)),
                         max_walk_s=min(DIRECT_WALK_MAX_S, max(1.0, float(timeout_s))),
                         px_per_deg=px_per_deg,
                     )
@@ -1074,6 +1106,7 @@ def return_to_coast_via_map(
                 target_npc=target_npc,
                 timeout_s=timeout_s,
                 ocean_fn=seg_call,
+                **_hs_kwargs(hs),
             )
 
         if not arrived or runtime.stopped:
@@ -1085,6 +1118,7 @@ def return_to_coast_via_map(
             bearing=bearing,
             delta_deg=delta_deg,
             px_per_deg=px_per_deg,
+            **_hs_kwargs(hs),
         )
         return (side, side in ("left", "right"), updated_name)
     finally:

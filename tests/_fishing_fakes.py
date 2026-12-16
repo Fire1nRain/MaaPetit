@@ -314,6 +314,7 @@ class FakeCoastalVision:
         *,
         hint_xy: tuple[int, int] | None = None,
         vertical_scale: float = 1.0,
+        horizontal_scale: float = 1.0,
     ) -> CastReticle | None:
         if self.detect_reticle_fn is not None:
             return self.detect_reticle_fn(bgr, hint_xy, vertical_scale)

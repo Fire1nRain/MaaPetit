@@ -680,3 +680,321 @@ class TestUltrawideEndToEnd(unittest.TestCase):
         self.assertIsNotNone(hit)
         self.assertEqual(hit.label, "拾取")
 
+
+
+class TestCoastalPatrolUltrawide(unittest.TestCase):
+    """21:9 coastal patrol maps the centred 16:9 band back to the reference view."""
+
+    H_SCALE = 1280 / 3440 * 1440 / 720  # 3440x1440 normalized squeeze
+
+    def _squeeze(self, reference: np.ndarray, *, side_bgr: tuple[int, int, int] = (0, 0, 255)) -> np.ndarray:
+        h, w = reference.shape[:2]
+        band_w = max(1, int(round(w * self.H_SCALE)))
+        x0 = (w - band_w) // 2
+        frame = np.empty_like(reference)
+        frame[:, :] = side_bgr
+        frame[:, x0:x0 + band_w] = cv2.resize(reference, (band_w, h), interpolation=cv2.INTER_AREA)
+        return frame
+
+    @staticmethod
+    def _textured_reference() -> np.ndarray:
+        rng = np.random.default_rng(7)
+        base = rng.integers(0, 255, (180, 320, 3), dtype=np.uint8)
+        return cv2.resize(base, (1280, 720), interpolation=cv2.INTER_CUBIC)
+
+    @staticmethod
+    def _smooth_reference() -> np.ndarray:
+        yy, xx = np.mgrid[0:720, 0:1280]
+        ref = np.zeros((720, 1280, 3), dtype=np.uint8)
+        ref[:, :, 0] = (80 + 60 * np.sin(xx / 90.0)).astype(np.uint8)
+        ref[:, :, 1] = (100 + 50 * np.cos(yy / 70.0)).astype(np.uint8)
+        ref[:, :, 2] = (120 + 40 * np.sin((xx + yy) / 120.0)).astype(np.uint8)
+        cv2.rectangle(ref, (200, 180), (520, 520), (30, 90, 150), -1)
+        cv2.circle(ref, (900, 360), 140, (200, 180, 120), -1)
+        return ref
+
+    def test_coastal_reference_frame_restores_the_centred_16x9_band(self) -> None:
+        from maapetit.agent.coastal_vision import coastal_reference_frame
+
+        reference = self._smooth_reference()
+        squeezed = self._squeeze(reference)
+        restored = coastal_reference_frame(squeezed, self.H_SCALE)
+        assert restored is not None
+        self.assertEqual(restored.shape, (720, 1280, 3))
+        self.assertLess(float(np.mean(np.abs(restored.astype(np.float32) - reference.astype(np.float32)))), 1.0)
+        self.assertNotEqual(tuple(int(v) for v in restored[0, 0]), (0, 0, 255))
+        self.assertIs(coastal_reference_frame(squeezed, 1.0), squeezed)
+        self.assertIsNone(coastal_reference_frame(None, self.H_SCALE))
+
+    def test_coastal_vision_segmentation_and_offline_detectors_use_reference_view_on_ultrawide(self) -> None:
+        from maapetit.agent import coastal_vision as cv_mod
+
+        # Ocean on the left half, sand on the right half (reference view coordinates).
+        scene = np.zeros((720, 1280, 3), dtype=np.uint8)
+        scene[:, :640] = (150, 110, 40)
+        scene[:, 640:] = (120, 170, 210)
+        squeezed_scene = self._squeeze(scene)
+
+        mask_ref = cv_mod.segment_open_ocean(scene, use_ai=False)
+        mask_sq = cv_mod.segment_open_ocean(squeezed_scene, use_ai=False, horizontal_scale=self.H_SCALE)
+        self.assertEqual(mask_sq.shape, (720, 1280))
+        self.assertGreater(int(np.count_nonzero(mask_sq)), 400000)
+        self.assertLess(float(np.mean(mask_sq != mask_ref)), 0.01)
+        # The ocean occupies the left half of the reference view, not a squeezed 476px band.
+        self.assertGreater(float(np.mean(mask_sq[:, :500] > 0)), 0.9)
+        self.assertLess(float(np.mean(mask_sq[:, 800:] > 0)), 0.1)
+
+        surf_ref = cv_mod.extend_ocean_with_surf(scene, mask_ref)
+        surf_sq = cv_mod.extend_ocean_with_surf(squeezed_scene, mask_sq, horizontal_scale=self.H_SCALE)
+        self.assertLess(float(np.mean(surf_sq != surf_ref)), 0.01)
+
+        # Scene motion and shore ORB features match the reference view exactly.
+        prev = self._textured_reference()
+        curr = np.roll(prev, 12, axis=0)
+        prev_sq, curr_sq = self._squeeze(prev), self._squeeze(curr)
+        restored_prev = cv_mod.coastal_reference_frame(prev_sq, self.H_SCALE)
+        restored_curr = cv_mod.coastal_reference_frame(curr_sq, self.H_SCALE)
+        self.assertEqual(
+            round(
+                cv_mod.coastal_scene_motion(
+                    prev_sq, curr_sq, ocean_side="left", ocean_mask=mask_ref, horizontal_scale=self.H_SCALE,
+                ),
+                6,
+            ),
+            round(
+                cv_mod.coastal_scene_motion(
+                    restored_prev, restored_curr, ocean_side="left", ocean_mask=mask_ref,
+                ),
+                6,
+            ),
+        )
+        feat_sq = cv_mod.extract_shore_features(prev_sq, ocean_mask=mask_ref, horizontal_scale=self.H_SCALE)
+        feat_ref = cv_mod.extract_shore_features(restored_prev, ocean_mask=mask_ref)
+        self.assertGreater(len(feat_sq.keypoints), 50)
+        self.assertEqual(len(feat_sq.keypoints), len(feat_ref.keypoints))
+        assert feat_sq.descriptors is not None and feat_ref.descriptors is not None
+        self.assertTrue(np.array_equal(feat_sq.descriptors, feat_ref.descriptors))
+
+        class _RecordingFishDetector:
+            def __init__(self) -> None:
+                self.seen: np.ndarray | None = None
+
+            def detect(self, bgr: np.ndarray, **_kwargs: object) -> list[object]:
+                self.seen = bgr.copy()
+                return []
+
+        fish_ai = _RecordingFishDetector()
+        with unittest.mock.patch.object(cv_mod, "get_fish_detector", return_value=fish_ai):
+            cv_mod.detect_fish_shadows(
+                squeezed_scene,
+                ocean_mask=mask_ref,
+                tracker=cv_mod.CoastalAdaptiveTracker(),
+                horizontal_scale=self.H_SCALE,
+            )
+        assert fish_ai.seen is not None
+        self.assertTrue(np.array_equal(fish_ai.seen, cv_mod.coastal_reference_frame(squeezed_scene, self.H_SCALE)))
+
+        # Cast reticle rendered in the reference view is found at the same reference coords.
+        reticle_frame = np.full((720, 1280, 3), (78, 105, 134), dtype=np.uint8)
+        color = (25, 15, 242)
+        cv2.ellipse(reticle_frame, (220, 630), (44, 36), 0, 0, 360, color, 5)
+        cv2.line(reticle_frame, (215, 626), (225, 634), color, 2)
+        cv2.line(reticle_frame, (225, 626), (215, 634), color, 2)
+        vision = cv_mod.CoastalVision()
+        found = vision.detect_cast_reticle(self._squeeze(reticle_frame), horizontal_scale=self.H_SCALE)
+        self.assertIsNotNone(found)
+        assert found is not None
+        self.assertEqual(found.state, "red")
+        self.assertAlmostEqual(found.cx, 220, delta=4)
+        self.assertAlmostEqual(found.cy, 630, delta=4)
+
+        class _RecordingCoastal:
+            def __init__(self) -> None:
+                self.kwargs: dict[str, object] = {}
+
+            def detect_cast_reticle(self, _bgr: np.ndarray, **kwargs: object) -> None:
+                self.kwargs = kwargs
+                return None
+
+        recorder = _RecordingCoastal()
+        runtime = SimpleNamespace(capture_vertical_scale=1.0)
+        cv_mod.detect_runtime_reticle(
+            recorder, runtime, self._squeeze(reticle_frame), horizontal_scale=self.H_SCALE,
+        )
+        self.assertAlmostEqual(float(recorder.kwargs["horizontal_scale"]), self.H_SCALE, places=6)
+
+    def test_aim_and_cast_reticle_forwards_ultrawide_scale_and_reference_coords(self) -> None:
+        from maapetit.agent import coastal_vision as cv_mod
+
+        frame = self._squeeze(self._textured_reference())
+        clock = [0.0]
+
+        class _RecordingCoastal:
+            def __init__(self) -> None:
+                self.kwargs: dict[str, object] = {}
+
+            def detect_cast_reticle(self, _bgr: np.ndarray, **kwargs: object):
+                self.kwargs = kwargs
+                return cv_mod.CastReticle("hit", 400, 300, 0.95, 0.97, 0, 195)
+
+        coastal = _RecordingCoastal()
+        fish = cv_mod.FishShadow(400, 300, 400, 82, (380, 285, 40, 30), 180, False, "ai_fish")
+        runtime = SimpleNamespace(
+            stopped=False,
+            controller=object(),
+            capture_vertical_scale=1.0,
+            capture_horizontal_scale=self.H_SCALE,
+            capture=lambda: frame,
+            sleep=lambda sec: clock.__setitem__(0, clock[0] + sec),
+            find_text=lambda *_a, **_kw: None,
+            log=lambda *_a, **_kw: None,
+        )
+        adapter = SimpleNamespace(release=lambda: None, check=lambda: None)
+        fvision = SimpleNamespace(tool_tab_ready=False, rod_action_ready=False)
+        with (
+            unittest.mock.patch("maapetit.agent.navigation.controller.relative_camera", return_value=True),
+            unittest.mock.patch("maapetit.agent.task_control.task_time.monotonic", side_effect=lambda: clock[0]),
+            unittest.mock.patch.object(fv_mod, "set_left_hold", return_value=True),
+        ):
+            result = cv_mod.aim_and_cast_reticle(
+                runtime,
+                adapter,
+                coastal,
+                fvision,
+                mode="strict",
+                initial_target=fish,
+                ocean_side="left",
+                fish_detector=lambda _f: [fish],
+                horizontal_scale=self.H_SCALE,
+            )
+        self.assertEqual(result.status, "hit_cast")
+        self.assertEqual(result.drop_xy, (400, 300))
+        self.assertAlmostEqual(float(coastal.kwargs["horizontal_scale"]), self.H_SCALE, places=6)
+
+    def test_coastal_fishing_walk_forwards_ultrawide_scale_to_vision(self) -> None:
+        from maapetit.agent.action import coastal_fishing as cf_mod
+        from maapetit.agent.game_keys import Binding
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        mask = np.zeros((720, 1280), dtype=np.uint8)
+        adapter = SimpleNamespace(
+            bindings={"forward": Binding("key", ord("W"))},
+            _down=lambda _b: None,
+            _up=lambda _b: None,
+        )
+        for hs, expect_kwarg in ((self.H_SCALE, True), (1.0, False)):
+            with self.subTest(horizontal_scale=hs):
+                runtime = SimpleNamespace(
+                    stopped=False,
+                    capture_horizontal_scale=hs,
+                    capture=lambda: frame,
+                    sleep=lambda _s: None,
+                    log=lambda *_a, **_kw: None,
+                )
+                calls: dict[str, list[dict[str, object]]] = {}
+
+                def _record(name: str, result: object):
+                    def _fn(*_a, **kwargs: object) -> object:
+                        calls.setdefault(name, []).append(kwargs)
+                        return result
+
+                    return _fn
+
+                with (
+                    unittest.mock.patch.object(cf_mod, "segment_coastal_scene", side_effect=_record("seg", (mask, None))),
+                    unittest.mock.patch.object(cf_mod, "extend_ocean_with_surf", side_effect=_record("ext", mask)),
+                    unittest.mock.patch.object(cf_mod, "coastal_scene_motion", side_effect=_record("mot", 12.0)),
+                ):
+                    result = cf_mod.CoastalFishingAction._walk_guarded(
+                        runtime,
+                        adapter,
+                        ("forward",),
+                        0.05,
+                        ocean_side="left",
+                        stop_on_shore_lane=True,
+                        min_ocean_ratio=0.0,
+                        step_s=0.05,
+                        tracker=cf_mod.CoastalAdaptiveTracker(),
+                    )
+                self.assertEqual(result, "done")
+                for name in ("seg", "ext", "mot"):
+                    self.assertTrue(calls.get(name))
+                    recorded = calls[name][0]
+                    if expect_kwarg:
+                        self.assertAlmostEqual(float(recorded["horizontal_scale"]), self.H_SCALE, places=6)
+                    else:
+                        self.assertNotIn("horizontal_scale", recorded)
+
+    def test_coastal_pier_pose_forwards_ultrawide_scale_to_bev_extractor(self) -> None:
+        from maapetit.agent import coastal_pier_pose as pp_mod
+
+        localizer = pp_mod.CoastalPierLocalizer()
+        localizer._atlas = pp_mod._LoadedPierAtlas(
+            h_ipm=np.eye(3, dtype=np.float32),
+            p_be=(0.0, 0.0),
+            bev_size=(1280, 720),
+            keyframes=(),
+        )
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        with unittest.mock.patch.object(localizer, "_extract_bev_features", return_value=None) as extract:
+            pose, anchor = localizer.estimate_pose_tracked(
+                frame, ocean_side="left", horizontal_scale=self.H_SCALE,
+            )
+        self.assertEqual((pose, anchor), (None, None))
+        self.assertAlmostEqual(float(extract.call_args.kwargs["horizontal_scale"]), self.H_SCALE, places=6)
+
+        with unittest.mock.patch.object(localizer, "estimate_pose_tracked", return_value=(None, None)) as tracked:
+            localizer.estimate_pose(frame, ocean_side="left", horizontal_scale=self.H_SCALE)
+        self.assertAlmostEqual(float(tracked.call_args.kwargs["horizontal_scale"]), self.H_SCALE, places=6)
+
+    def test_map_return_coast_checker_and_sweep_use_ultrawide_reference_view(self) -> None:
+        from maapetit.agent.navigation import map_return as mr_mod
+
+        reference = np.zeros((720, 1280, 3), dtype=np.uint8)
+        reference[:, :640] = (150, 110, 40)
+        reference[:, 640:] = (120, 170, 210)
+        # Bright sky-like side bars that would falsely filter the ocean mask if not cropped out.
+        squeezed = self._squeeze(reference, side_bgr=(235, 210, 180))
+        mask = np.zeros((720, 1280), dtype=np.uint8)
+        mask[:, :640] = 255
+
+        aligned = mr_mod.make_coast_visible_checker(
+            lambda _f: mask,
+            min_lower_ratio=0.45,
+            confirm_frames=1,
+            horizontal_scale=self.H_SCALE,
+        )
+        unaligned = mr_mod.make_coast_visible_checker(
+            lambda _f: mask,
+            min_lower_ratio=0.45,
+            confirm_frames=1,
+        )
+        self.assertTrue(aligned(squeezed))
+        self.assertFalse(unaligned(squeezed))
+
+        calls: list[dict[str, object]] = []
+        runtime = SimpleNamespace(
+            stopped=False,
+            controller=object(),
+            capture=lambda: squeezed,
+            sleep=lambda _s: None,
+        )
+        with (
+            unittest.mock.patch.object(mr_mod, "relative_camera"),
+            unittest.mock.patch(
+                "maapetit.agent.coastal_vision.extend_ocean_with_surf",
+                side_effect=lambda *_a, **kwargs: (calls.append(kwargs), mask)[1],
+            ),
+            unittest.mock.patch("maapetit.agent.coastal_vision.detect_ocean_side", return_value="left"),
+        ):
+            side = mr_mod._scan_arrival_ocean_side(
+                runtime,
+                ocean_fn=lambda _f: mask,
+                bearing=None,
+                delta_deg=None,
+                px_per_deg=None,
+                horizontal_scale=self.H_SCALE,
+            )
+        self.assertEqual(side, "left")
+        self.assertTrue(calls)
+        self.assertAlmostEqual(float(calls[0]["horizontal_scale"]), self.H_SCALE, places=6)
