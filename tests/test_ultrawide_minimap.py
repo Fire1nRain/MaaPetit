@@ -187,10 +187,6 @@ class TestUltrawideVisualOdometry(unittest.TestCase):
         self.assertAlmostEqual(m_scaled.dy, m_ref.dy, delta=0.5)
         self.assertTrue(math.isfinite(m_scaled.dx))
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class TestReviewRegressions(unittest.TestCase):
     def test_ocr_roi_forces_explicit_anchor_and_supports_legacy_callbacks(self):
         calls: list[dict[str, object]] = []
@@ -225,8 +221,28 @@ class TestReviewRegressions(unittest.TestCase):
             strip = pc.crop_map_strip(np.zeros((720, 1280, 3), dtype=np.uint8))
             self.assertEqual(strip.shape[:2], (398, 1120))
             sx, sy = pc.frame_xy_to_strip_xy(640, 270)
-            self.assertAlmostEqual(sx, 643.0, delta=3.0)
+            # 只做中心平移，不做横向缩放：压缩帧中心 640 落在裁剪条带中心 640。
+            self.assertAlmostEqual(sx, 640.0, delta=1.0)
             self.assertAlmostEqual(sy, 270.0, delta=1.0)
+            fx, fy = pc.strip_xy_to_frame_xy(sx, sy)
+            self.assertAlmostEqual(fx, 640.0, delta=1.0)
+            self.assertAlmostEqual(fy, 270.0, delta=1.0)
+
+    def test_21x9_cache_reused_on_16x9_screen_keeps_pixel_scale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pc = IslandPanoramaCache(cache_dir=tmp)
+            meta = {
+                "capture_horizontal_scale": H_SCALE,
+                "viewport_roi_ref": [90, 72, 1120, 398],
+                "tile_w": 1560, "tile_h": 398,
+            }
+            pc.restore_geometry(meta)
+            pc.bind_runtime_scale(1.0)
+            strip = pc.crop_map_strip(np.zeros((720, 1280, 3), dtype=np.uint8))
+            # 16:9 帧不拉伸成 1560 视野；边缘填充到缓存宽度，保持像素尺度不变。
+            self.assertEqual(strip.shape[:2], (398, 1560))
+            sx, sy = pc.frame_xy_to_strip_xy(640, 270)
+            self.assertAlmostEqual(sx, 860.0, delta=1.0)
             fx, fy = pc.strip_xy_to_frame_xy(sx, sy)
             self.assertAlmostEqual(fx, 640.0, delta=1.0)
             self.assertAlmostEqual(fy, 270.0, delta=1.0)
@@ -299,3 +315,7 @@ class TestSharedUltrawideHelpers(unittest.TestCase):
         squeezed[y0 : y0 + 6, sx - 22 : sx + 22] = (220, 220, 220)
         squeezed[y1 - 6 : y1, sx - 22 : sx + 22] = (220, 220, 220)
         self.assertTrue(slot_has_portrait(squeezed, 112, horizontal_scale=H_SCALE))
+
+
+if __name__ == "__main__":
+    unittest.main()

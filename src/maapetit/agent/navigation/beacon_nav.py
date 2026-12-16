@@ -167,13 +167,14 @@ def _slot_has_portrait(
 ) -> bool:
     """Check whether a map bottom-bar slot contains a portrait instead of flat bar background."""
     scale = min(1.0, max(0.4, float(horizontal_scale)))
-    # 纵轴在 21:9 下不压缩，切片保持参考 22px。
-    half = 22
+    # 纵轴不压缩，保持参考 22px；横向槽位仍按 hs 缩放。
+    half_y = 22
+    half_x = max(8, int(round(22 * scale)))
     bg_x0 = int(round(860 * scale))
     bg_x1 = max(bg_x0 + 1, int(round(1040 * scale)))
     sx = int(round(cx * scale))
     bg = frame[675:705, bg_x0:bg_x1].mean(axis=(0, 1))
-    patch = frame[cy - half : cy + half, sx - half : sx + half]
+    patch = frame[cy - half_y : cy + half_y, sx - half_x : sx + half_x]
     if patch.size == 0:
         return False
     diff = np.linalg.norm(patch.astype(np.float32) - bg, axis=2)
@@ -658,7 +659,9 @@ def _is_dialogue_open(
             )
             is not None
         )
-    rx, ry, rw, rh = panel_roi(DIALOGUE_BUBBLE_ROI, horizontal_scale)
+    # 先按垂直缩放把气泡 ROI 从底边锚定，再按横向压缩比映射到居中面板。
+    roi = scale_bottom_anchored_roi(DIALOGUE_BUBBLE_ROI, vertical_scale)
+    rx, ry, rw, rh = panel_roi(roi, horizontal_scale)
     box = frame[ry : ry + rh, rx : rx + rw]
     if box.size == 0:
         return False

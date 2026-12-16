@@ -239,12 +239,13 @@ def slot_has_portrait(
 ) -> bool:
     """判断地图底栏指定槽位是否包含头像，而非纯色底栏背景（21:9 下底栏左锚定）。"""
     scale = min(1.0, max(0.4, float(horizontal_scale)))
-    # 纵轴在 21:9 下不压缩，切片保持参考 22px。
-    half = 22
+    # 纵轴不压缩，保持参考 22px；横向槽位仍按 hs 缩放。
+    half_y = 22
+    half_x = max(8, int(round(22 * scale)))
     bg_x0, bg_x1 = int(round(860 * scale)), max(int(round(860 * scale)) + 1, int(round(1040 * scale)))
     sx = int(round(cx * scale))
     bg = frame[675:705, bg_x0:bg_x1].mean(axis=(0, 1))
-    patch = frame[cy - half : cy + half, sx - half : sx + half]
+    patch = frame[cy - half_y : cy + half_y, sx - half_x : sx + half_x]
     if patch.size == 0:
         return False
     diff = np.linalg.norm(patch.astype(np.float32) - bg, axis=2)

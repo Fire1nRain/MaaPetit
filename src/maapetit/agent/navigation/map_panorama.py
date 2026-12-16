@@ -209,24 +209,38 @@ class IslandPanoramaCache:
     def _runtime_viewport_roi(self, hs: float) -> tuple[int, int, int, int]:
         return natural_viewport_roi(self._ref_viewport_roi, hs, width=max(1, int(round(1280 / hs))))
 
-    def frame_xy_to_strip_xy(self, frame_x: float, frame_y: float) -> tuple[float, float]:
-        """压缩归一化帧坐标 → 缓存条带（=全景建图时）坐标。"""
-        hs = clamp_hs(self.runtime_hs)
+    def _strip_center_offset(self, hs: float) -> tuple[float, float]:
+        """当前视口相对缓存视口的中心偏移（像素尺度相同，不做任何缩放）。
+
+        正值表示当前视口更窄，条带需要向左填充；负值表示当前视口更宽，需要居中裁切。
+        """
         xv, yv, wv, hv = self._runtime_viewport_roi(hs)
         cx, cy, cw, ch = self.viewport_roi
+        return (
+            (float(cw) - float(wv)) * 0.5,
+            (float(ch) - float(hv)) * 0.5,
+        )
+
+    def frame_xy_to_strip_xy(self, frame_x: float, frame_y: float) -> tuple[float, float]:
+        """压缩归一化帧坐标 → 缓存条带坐标：只按视口中心平移，像素尺度保持 1px = 1 参考像素。"""
+        hs = clamp_hs(self.runtime_hs)
+        xv, yv, _wv, _hv = self._runtime_viewport_roi(hs)
+        cx, cy, _cw, _ch = self.viewport_roi
+        ox, oy = self._strip_center_offset(hs)
         nat_x = unsquash_x(float(frame_x), hs)
         return (
-            float(cx) + (nat_x - float(xv)) * float(cw) / max(1.0, float(wv)),
-            float(cy) + (float(frame_y) - float(yv)) * float(ch) / max(1.0, float(hv)),
+            float(cx) + nat_x - float(xv) + ox,
+            float(cy) + float(frame_y) - float(yv) + oy,
         )
 
     def strip_xy_to_frame_xy(self, strip_x: float, strip_y: float) -> tuple[float, float]:
-        """缓存条带坐标 → 当前压缩归一化帧坐标（拖拽端点换算）。"""
+        """缓存条带坐标 → 当前压缩归一化帧坐标（中心平移的逆变换）。"""
         hs = clamp_hs(self.runtime_hs)
-        xv, yv, wv, hv = self._runtime_viewport_roi(hs)
-        cx, cy, cw, ch = self.viewport_roi
-        nat_x = float(xv) + (float(strip_x) - float(cx)) * float(wv) / max(1.0, float(cw))
-        nat_y = float(yv) + (float(strip_y) - float(cy)) * float(hv) / max(1.0, float(ch))
+        xv, yv, _wv, _hv = self._runtime_viewport_roi(hs)
+        cx, cy, _cw, _ch = self.viewport_roi
+        ox, oy = self._strip_center_offset(hs)
+        nat_x = float(xv) + float(strip_x) - float(cx) - ox
+        nat_y = float(yv) + float(strip_y) - float(cy) - oy
         return (nat_x * hs, nat_y)
 
     def restore_geometry(self, meta: dict[str, Any] | None) -> None:
@@ -264,12 +278,26 @@ class IslandPanoramaCache:
         fh, fw = img.shape[:2]
         x0, y0 = max(0, min(fw - 1, rx)), max(0, min(fh - 1, ry))
         strip = img[y0 : max(y0 + 1, min(fh, y0 + rh)), x0 : max(x0 + 1, min(fw, x0 + rw))]
-        # 跨比例复用缓存时把当前帧条带归一化到建图时的 tile 尺寸，
-        # 这样 H_rect、模板匹配与全景坐标都停留在同一像素尺度。
+        # 跨比例复用缓存时按视口中心对齐：多余的视野裁掉、缺失的视野以边缘像素填充，
+        # 绝不 resize——21:9 比 16:9 多出来的是左右视野，不是同一幅画被拉宽。
         tw, th = self._canonical_strip_size()
-        if strip.shape[1] != tw or strip.shape[0] != th:
-            interp = cv2.INTER_LINEAR if (tw > strip.shape[1] or th > strip.shape[0]) else cv2.INTER_AREA
-            strip = cv2.resize(strip, (tw, th), interpolation=interp)
+        ox, oy = self._strip_center_offset(hs)
+        sh, sw = strip.shape[:2]
+        if ox < 0:
+            start = max(0, min(sw - 1, int(round(-ox))))
+            strip = strip[:, start : start + tw]
+        elif ox > 0:
+            left = int(round(ox))
+            right = max(0, tw - sw - left)
+            strip = cv2.copyMakeBorder(strip, 0, 0, left, right, cv2.BORDER_REPLICATE)
+        sh, sw = strip.shape[:2]
+        if oy < 0:
+            start = max(0, min(sh - 1, int(round(-oy))))
+            strip = strip[start : start + th, :]
+        elif oy > 0:
+            top = int(round(oy))
+            bottom = max(0, th - sh - top)
+            strip = cv2.copyMakeBorder(strip, top, bottom, 0, 0, cv2.BORDER_REPLICATE)
         return strip
 
     @overload
@@ -746,7 +774,6 @@ class IslandPanoramaCache:
             return MapPose(x=round(px, 2), y=round(py, 2), t=self.pano_x_to_t(px), zone=self.config.zone, confidence=float(conf), mode=mode_hint)
         return MapPose(zone=self.config.zone, confidence=float(conf), offscreen_dir=off_dir, mode="pano")
 
-    @staticmethod
     def _is_strip_unchanged(self, a: Frame, b: Frame) -> bool:
         ga, gb = _to_gray(self.crop_map_strip(a)), _to_gray(self.crop_map_strip(b))
         if float(np.mean(cv2.absdiff(ga, gb))) < 1.5:

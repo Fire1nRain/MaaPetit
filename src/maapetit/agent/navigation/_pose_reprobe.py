@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from maapetit.agent.game_view import hud_x, unsquash_x
+from maapetit.agent.game_view import ocr_roi
 from maapetit.agent.img_types import Frame
 from .map_panorama import IslandPanoramaCache
 from .map_player_locator import MapPlayerLocateState, locate_map_player
@@ -145,7 +146,8 @@ def _fallback_via_map_player_locator(
     reader = None
     if self_name and callable(ocr_fn):
         def _crop_ocr(img: Frame, roi_xywh: tuple[int, int, int, int]) -> str | None:
-            hits = ocr_fn(roi=roi_xywh, frame=img) or ()
+            # 压缩帧局部 ROI 用 world 锚，避免 Runtime.ocr 默认 auto 并集把识别框扩宽。
+            hits = ocr_roi(ocr_fn, roi=roi_xywh, frame=img, anchor="world") or ()
             parts = [
                 str(item.get("text", "") if isinstance(item, dict) else getattr(item, "text", item) or "").strip()
                 for item in hits

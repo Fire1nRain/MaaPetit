@@ -21,7 +21,7 @@ import cv2
 import numpy as np
 
 from maapetit.agent.game_view import (
-    clamp_hs, click_hud, desquash_frame, horizontal_scale_of, scale_swipe_x, squash_box, squash_xy,
+    clamp_hs, click_hud, desquash_frame, horizontal_scale_of, ocr_roi, scale_swipe_x, squash_box, squash_xy,
 )
 from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation import beacon_nav as _bn
@@ -1115,11 +1115,8 @@ def locate_map_player(
             def _reader_squeezed(_frame: Frame, roi_xywh: tuple[int, int, int, int]) -> str | None:
                 rx, ry, rw, rh = roi_xywh
                 sq_roi = (int(round(rx * hs)), ry, max(1, int(round(rw * hs))), rh)
-                # 已换算到压缩帧的 ROI 不能再走 Runtime.ocr 的默认 auto 并集锚点。
-                try:
-                    return ocr_reader(orig_frame, sq_roi, anchor="world")
-                except TypeError:
-                    return ocr_reader(orig_frame, sq_roi)
+                # 底层二参 reader 内部已用 ocr_roi(world) 指定锚点，这里保持二参契约。
+                return ocr_reader(orig_frame, sq_roi)
             reader = _reader_squeezed
 
     h_img, w_img = frame_bgr.shape[:2]
@@ -1437,7 +1434,8 @@ def _make_runtime_ocr_reader(
         ny = max(0, int(round(ry * 720.0 / max(1.0, float(h_img)))))
         nw = max(1, int(round(rw * 1280.0 / max(1.0, float(w_img)))))
         nh = max(1, int(round(rh * 720.0 / max(1.0, float(h_img)))))
-        results = runtime.ocr(roi=(nx, ny, nw, nh), frame=frame)
+        # 已换算到压缩帧的局部 ROI 必须 world 锚，避免 Runtime.ocr 默认 auto 二次偏移/扩框。
+        results = ocr_roi(runtime.ocr, roi=(nx, ny, nw, nh), frame=frame, anchor="world")
         if not results:
             return None
         texts: list[str] = []

@@ -218,7 +218,7 @@ export function MinimapToolbarButtons({ desktopHeaderMode = false }: { desktopHe
         onClick={() => void handleToggleEdit()}
         className={clsx(
           desktopHeaderMode ? 'mp-btn mp-btn-sm mp-header-icon-action' : 'p-1.5 rounded-lg text-sm transition-colors',
-          busy ? 'opacity-60' : !visible ? 'opacity-45 cursor-not-allowed' : '',
+          !visible ? 'opacity-45 cursor-not-allowed' : busy ? 'opacity-60' : '',
           editing
             ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
             : !desktopHeaderMode && 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
@@ -238,7 +238,7 @@ export function MinimapToolbarButtons({ desktopHeaderMode = false }: { desktopHe
         onClick={() => void handleToggleWindowMode()}
         className={clsx(
           desktopHeaderMode ? 'mp-btn mp-btn-sm mp-header-icon-action' : 'p-1.5 rounded-lg text-sm transition-colors',
-          busy ? 'opacity-60' : !visible ? 'opacity-45 cursor-not-allowed' : '',
+          !visible ? 'opacity-45 cursor-not-allowed' : busy ? 'opacity-60' : '',
           isWindowed
             ? 'bg-indigo-500/20 text-indigo-600 dark:text-indigo-300'
             : !desktopHeaderMode && 'text-text-secondary hover:bg-bg-hover hover:text-text-primary',
