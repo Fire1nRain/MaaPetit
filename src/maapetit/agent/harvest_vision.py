@@ -35,15 +35,17 @@ from maapetit.agent.fishing_vision import (
     CATCH_TOAST_UPPER_BADGE_CY,
     DIALOGUE_CATCH_MIN_OCR_SCORE,
     DIALOGUE_TEXT_ROI,
+    _ocr_with_anchor,
     classify_catch_toast_rarity,
     filter_catch_ocr_hits,
     has_friend_subline_in_toast_slot,
     is_friend_catch_toast,
     is_radiant_catch_text,
+    runtime_horizontal_scale,
     score_catch_toast_frame,
 )
 from maapetit.agent.fish_rarity import normalize_english_ocr_text
-from maapetit.agent.game_view import scale_bottom_anchored_roi
+from maapetit.agent.game_view import hud_roi, panel_roi, scale_bottom_anchored_roi
 from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.zh_text import to_simplified
 
@@ -350,15 +352,30 @@ def extract_creature_dialogue_info(texts: Iterable[str]) -> CreatureCatchObserva
     )
 
 
-def _compute_toast_text_mask(frame: Frame) -> MaskBool | None:
+def _compute_toast_text_mask(
+    frame: Frame,
+    *,
+    horizontal_scale: float = 1.0,
+) -> MaskBool | None:
     """Compute a downsampled neutral-white glyph mask inside the left toast text strip.
 
     Insensitive to 3D world movement behind the translucent pill while catching any new,
     stacked, or swapped toast line in <0.05ms so stationary non-creature toasts skip OCR.
+    On ultrawide the left-anchored toast is squeezed towards the screen edge, so the
+    reference strip is mapped with `hud_roi` instead of being sampled at fixed x.
     """
-    if frame.ndim != 3 or frame.shape[0] < _TOAST_SIG_Y1 or frame.shape[1] < _TOAST_SIG_X1:
+    if frame.ndim != 3:
         return None
-    small = frame[_TOAST_SIG_Y0:_TOAST_SIG_Y1:2, _TOAST_SIG_X0:_TOAST_SIG_X1:2]
+    x0, x1, y0, y1 = _TOAST_SIG_X0, _TOAST_SIG_X1, _TOAST_SIG_Y0, _TOAST_SIG_Y1
+    if horizontal_scale < 0.999:
+        x0, y0, w, h = hud_roi(
+            (_TOAST_SIG_X0, _TOAST_SIG_Y0, _TOAST_SIG_X1 - _TOAST_SIG_X0, _TOAST_SIG_Y1 - _TOAST_SIG_Y0),
+            horizontal_scale,
+        )
+        x1, y1 = x0 + w, y0 + h
+    if frame.shape[0] < y1 or frame.shape[1] < x1:
+        return None
+    small = frame[y0:y1:2, x0:x1:2]
     ch_min = np.min(small, axis=2)
     ch_max = np.max(small, axis=2)
     mask: MaskBool = np.asarray((ch_min >= 185) & ((ch_max - ch_min) <= 45), dtype=np.bool_)
@@ -448,7 +465,8 @@ class ResidentHarvestWatcher:
         or stacked toasts while preserving rapid consecutive captures.
         """
         self._prune(now)
-        score = score_catch_toast_frame(frame)
+        h_scale = runtime_horizontal_scale(runtime)
+        score = score_catch_toast_frame(frame, horizontal_scale=h_scale)
         if score <= 0.0:
             self._last_toast_sig = None
             if self._toast_absent_since is None:
@@ -459,14 +477,18 @@ class ResidentHarvestWatcher:
             return []
 
         self._toast_absent_since = None
-        bottom_rarity_raw, _ = classify_catch_toast_rarity(frame, center_y=_BOTTOM_TOAST_BADGE_CY)
-        upper_rarity_raw, _ = classify_catch_toast_rarity(frame, center_y=_UPPER_TOAST_BADGE_CY)
+        bottom_rarity_raw, _ = classify_catch_toast_rarity(
+            frame, center_y=_BOTTOM_TOAST_BADGE_CY, horizontal_scale=h_scale,
+        )
+        upper_rarity_raw, _ = classify_catch_toast_rarity(
+            frame, center_y=_UPPER_TOAST_BADGE_CY, horizontal_scale=h_scale,
+        )
         bottom_rarity = bottom_rarity_raw if bottom_rarity_raw in ("gold", "purple", "normal") else None
         upper_rarity = upper_rarity_raw if upper_rarity_raw in ("gold", "purple", "normal") else None
         bottom_is_friend = is_friend_catch_toast(frame, center_y=_BOTTOM_TOAST_BADGE_CY)
         upper_is_friend = is_friend_catch_toast(frame, center_y=_UPPER_TOAST_BADGE_CY)
 
-        text_mask = _compute_toast_text_mask(frame)
+        text_mask = _compute_toast_text_mask(frame, horizontal_scale=h_scale)
         cur_toast_sig: _ToastSignature | None = (
             (text_mask, bottom_rarity, upper_rarity, bottom_is_friend, upper_is_friend)
             if text_mask is not None
@@ -476,10 +498,11 @@ class ResidentHarvestWatcher:
             return []
         self._last_toast_sig = cur_toast_sig
 
-        hits = runtime.ocr(roi=CATCH_TOAST_STACK_ROI, frame=frame)
+        stack_roi = hud_roi(CATCH_TOAST_STACK_ROI, h_scale)
+        hits = _ocr_with_anchor(runtime.ocr, roi=CATCH_TOAST_STACK_ROI, frame=frame, anchor="hud")
         observations, bottom_raw, bottom_obs = extract_creature_toast_rows(
             hits,
-            roi=CATCH_TOAST_STACK_ROI,
+            roi=stack_roi,
             min_score=CATCH_TOAST_MIN_OCR_SCORE,
             bottom_rarity=bottom_rarity,
             upper_rarity=upper_rarity,
@@ -559,13 +582,23 @@ class ResidentHarvestWatcher:
         if dialogue_sig is not None and not sig_changed and self._last_dialogue_sig is not None:
             return None
 
-        roi = scale_bottom_anchored_roi(
+        ref_roi = scale_bottom_anchored_roi(
             DIALOGUE_TEXT_ROI,
             runtime.capture_vertical_scale,
             pad_y=4,
         )
+        h_scale = runtime_horizontal_scale(runtime)
+        if h_scale < 0.999:
+            # Centred cream bubble: squeeze towards the centre and pin the anchor so
+            # `Runtime.ocr` searches exactly the mapped panel instead of a wider union.
+            roi = panel_roi(ref_roi, h_scale)
+            anchor = "world"
+        else:
+            roi = ref_roi
+            anchor = "auto"
+        hits = _ocr_with_anchor(runtime.ocr, roi=roi, frame=frame, anchor=anchor)
         texts = filter_catch_ocr_hits(
-            runtime.ocr(roi=roi, frame=frame),
+            hits,
             roi=roi,
             min_score=DIALOGUE_CATCH_MIN_OCR_SCORE,
             single_line=False,

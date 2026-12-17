@@ -1111,3 +1111,146 @@ class TestCoastalPatrolUltrawide(unittest.TestCase):
         self.assertEqual(side, "left")
         self.assertTrue(calls)
         self.assertAlmostEqual(float(calls[0]["horizontal_scale"]), self.H_SCALE, places=6)
+
+
+class TestRadiantHarvestUltrawide(unittest.TestCase):
+    """21:9 resident harvest radiant/toast recognition maps HUD and panel ROIs correctly."""
+
+    H_SCALE = 1280 / 3440 * 1440 / 720
+
+    def _squeeze_hud_left(self, reference: np.ndarray) -> np.ndarray:
+        h, w = reference.shape[:2]
+        band_w = max(1, int(round(w * self.H_SCALE)))
+        frame = np.full((h, w, 3), 180, dtype=np.uint8)
+        frame[:, :band_w] = cv2.resize(reference, (band_w, h), interpolation=cv2.INTER_AREA)
+        return frame
+
+    def _squeeze_centre(self, reference: np.ndarray) -> np.ndarray:
+        h, w = reference.shape[:2]
+        band_w = max(1, int(round(w * self.H_SCALE)))
+        x0 = (w - band_w) // 2
+        frame = np.full((h, w, 3), (60, 90, 70), dtype=np.uint8)
+        frame[:, x0 : x0 + band_w] = cv2.resize(reference, (band_w, h), interpolation=cv2.INTER_AREA)
+        return frame
+
+    @staticmethod
+    def _toast_frame() -> np.ndarray:
+        frame = np.full((720, 1280, 3), 180, dtype=np.uint8)
+        frame[388:434, 66:260] = (35, 35, 35)
+        for row in range(400, 422, 2):
+            frame[row, 72:160] = (248, 248, 248)
+        cv2.circle(frame, (43, 411), 20, (200, 120, 190), -1)
+        cv2.circle(frame, (43, 411), 20, (250, 250, 250), 2)
+        cv2.circle(frame, (43, 411), 10, (20, 20, 20), 2)
+        cv2.line(frame, (35, 405), (51, 417), (255, 255, 255), 2)
+        cv2.line(frame, (51, 405), (35, 417), (255, 255, 255), 2)
+        return frame
+
+    def test_harvest_toast_radiant_and_rarity_are_detected_on_ultrawide(self) -> None:
+        from maapetit.agent.harvest_vision import (
+            ResidentHarvestWatcher,
+            _compute_toast_text_mask,
+        )
+        from maapetit.agent.fishing_vision import CATCH_TOAST_STACK_ROI
+
+        frame = self._toast_frame()
+        squeezed = self._squeeze_hud_left(frame)
+
+        class _Hit:
+            def __init__(self, text: str, box: tuple[int, int, int, int], score: float = 0.99) -> None:
+                self.text = text
+                self.box = box
+                self.score = score
+
+        hs = self.H_SCALE
+
+        class _Runtime:
+            capture_vertical_scale = 1.0
+
+            def __init__(self) -> None:
+                self.capture_horizontal_scale = hs
+                self.calls: list[tuple[tuple[int, int, int, int], str]] = []
+
+            def ocr(self, *, roi, frame=None, anchor="auto"):
+                del frame
+                self.calls.append((tuple(int(v) for v in roi), anchor))
+                # OCR boxes are reported in normalized 1280x720 coordinates.
+                return [_Hit("草莓蟹（焕彩）", (52, 398, 90, 24))]
+
+        runtime = _Runtime()
+        watcher = ResidentHarvestWatcher()
+        observations = watcher.observe_toast(runtime, squeezed, 1.0)
+        self.assertEqual(len(observations), 1)
+        obs = observations[0]
+        self.assertEqual(obs.name, "草莓蟹")
+        self.assertTrue(obs.is_radiant)
+        # Rarity survives the 21:9 squeeze instead of degrading to "unknown".
+        self.assertEqual(obs.rarity, "purple")
+        self.assertEqual(runtime.calls, [(tuple(CATCH_TOAST_STACK_ROI), "hud")])
+        mask = _compute_toast_text_mask(squeezed, horizontal_scale=self.H_SCALE)
+        assert mask is not None
+        self.assertGreater(int(np.count_nonzero(mask)), 0)
+
+    def test_harvest_dialogue_radiant_uses_centred_panel_roi_on_ultrawide(self) -> None:
+        from maapetit.agent.harvest_vision import ResidentHarvestWatcher
+        from maapetit.agent.fishing_vision import DIALOGUE_TEXT_ROI
+
+        class _Hit:
+            def __init__(self, text: str, box: tuple[int, int, int, int], score: float = 0.99) -> None:
+                self.text = text
+                self.box = box
+                self.score = score
+
+        expected_roi = panel_roi(
+            scale_bottom_anchored_roi(DIALOGUE_TEXT_ROI, 1.0, pad_y=4),
+            self.H_SCALE,
+        )
+
+        hs = self.H_SCALE
+
+        class _Runtime:
+            capture_vertical_scale = 1.0
+            capture_horizontal_scale = hs
+
+            def __init__(self) -> None:
+                self.calls: list[tuple[tuple[int, int, int, int], str]] = []
+
+            def ocr(self, *, roi, frame=None, anchor="auto"):
+                del frame
+                self.calls.append((tuple(int(v) for v in roi), anchor))
+                return [_Hit("钓到了难得一见的月亮鱼的焕彩个体！", (439, 560, 300, 30))]
+
+        runtime = _Runtime()
+        watcher = ResidentHarvestWatcher()
+        event = watcher.observe_dialogue(runtime, np.zeros((720, 1280, 3), dtype=np.uint8), 1.0)
+        self.assertIsNotNone(event)
+        assert event is not None
+        self.assertEqual(event.observation.name, "月亮鱼")
+        self.assertTrue(event.observation.is_radiant)
+        self.assertEqual(event.observation.source, "dialogue")
+        self.assertEqual(runtime.calls, [(expected_roi, "world")])
+
+    def test_bubble_text_sig_uses_centred_panel_roi_on_ultrawide(self) -> None:
+        def _bubble(rows: list[tuple[int, int]]) -> np.ndarray:
+            frame = np.full((720, 1280, 3), (60, 90, 70), dtype=np.uint8)
+            frame[520:685, 350:938] = (212, 234, 236)
+            for idx, (x0, x1) in enumerate(rows):
+                y = 570 + idx * 28
+                frame[y : y + 14, x0:x1] = (55, 65, 80)
+            return frame
+
+        one_line = _bubble([(420, 760)])
+        two_lines = _bubble([(420, 640), (640, 780)])
+        ref_sig = Exploration._bubble_text_sig(one_line, 1.0)
+        sq_one = self._squeeze_centre(one_line)
+        sq_two = self._squeeze_centre(two_lines)
+        sig_one = Exploration._bubble_text_sig(sq_one, 1.0, horizontal_scale=self.H_SCALE)
+        sig_two = Exploration._bubble_text_sig(sq_two, 1.0, horizontal_scale=self.H_SCALE)
+        # Without panel mapping the side world bars dominate the ink bbox (full 530x128 ROI).
+        unmapped = Exploration._bubble_text_sig(sq_one, 1.0)
+        assert ref_sig is not None and sig_one is not None and sig_two is not None and unmapped is not None
+        self.assertEqual((unmapped.bbox_w, unmapped.bbox_h), (530, 128))
+        self.assertAlmostEqual(sig_one.bbox_w, ref_sig.bbox_w * self.H_SCALE, delta=4)
+        self.assertEqual(sig_one.bbox_h, ref_sig.bbox_h)
+        self.assertTrue(Exploration._bubble_text_changed(sig_one, sig_two))
+        self.assertFalse(Exploration._bubble_text_changed(sig_one, sig_one))
