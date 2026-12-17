@@ -1112,6 +1112,7 @@ class Exploration(Runtime):
     def _bubble_text_sig(
         frame: Frame,
         vertical_scale: float = 1.0,
+        horizontal_scale: float = 1.0,
     ) -> _BubbleTextSig | None:
         """Compute a fade- and bounce-scale-invariant ink signature inside the dialogue bubble.
 
@@ -1123,7 +1124,10 @@ class Exploration(Runtime):
         """
         if frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
             return None
-        x, y, w, h = scale_bottom_anchored_roi((370, 540, 530, 128), vertical_scale)
+        x, y, w, h = panel_roi(
+            scale_bottom_anchored_roi((370, 540, 530, 128), vertical_scale),
+            horizontal_scale,
+        )
         crop = frame[y : y + h, x : x + w]
         bg = np.median(crop[::4, ::4].reshape(-1, 3), axis=0).astype(np.int16)
         ink = np.max(np.abs(crop.astype(np.int16) - bg), axis=2)
@@ -2295,7 +2299,11 @@ class Exploration(Runtime):
                                 # Keep the revealed line's signature across `○ ○ ○` so the 1-frame
                                 # gap between dots vanishing and teardrop appearing does not fire
                                 # a redundant blind typing speedup.
-                                typing_acted_sig = self._bubble_text_sig(frame, self.capture_vertical_scale)
+                                typing_acted_sig = self._bubble_text_sig(
+                                    frame,
+                                    self.capture_vertical_scale,
+                                    horizontal_scale=self.capture_horizontal_scale,
+                                )
                                 last_choice_sig = None
                                 last_choice_at = 0.0
                                 _reset_choice_cache()
@@ -2345,7 +2353,9 @@ class Exploration(Runtime):
                                                 else:
                                                     dialogue_burst_active = False
                                                     last_teardrop_sig = self._bubble_text_sig(
-                                                        frame, self.capture_vertical_scale
+                                                        frame,
+                                                        self.capture_vertical_scale,
+                                                        horizontal_scale=self.capture_horizontal_scale,
                                                     )
                                                     last_teardrop_at = now_d
                                                     if matched_kw and choice_cache.logged_kw != matched_kw:
@@ -2361,7 +2371,11 @@ class Exploration(Runtime):
                                                     action_ts = wall_time.monotonic()
                                                     last_choice_sig = curr_choice_sig
                                                     last_choice_at = action_ts
-                                                    last_teardrop_sig = self._bubble_text_sig(frame, self.capture_vertical_scale)
+                                                    last_teardrop_sig = self._bubble_text_sig(
+                                                        frame,
+                                                        self.capture_vertical_scale,
+                                                        horizontal_scale=self.capture_horizontal_scale,
+                                                    )
                                                     last_teardrop_at = action_ts
                                                     choice_cache.settle_boxes = None
                                                     schedule.cooldowns["dialogue"] = self.CHOICE_COOLDOWN
@@ -2371,13 +2385,21 @@ class Exploration(Runtime):
                                 else:
                                     choice_cache.settle_boxes = None
                                     dialogue_burst_active = False
-                                    last_teardrop_sig = self._bubble_text_sig(frame, self.capture_vertical_scale)
+                                    last_teardrop_sig = self._bubble_text_sig(
+                                        frame,
+                                        self.capture_vertical_scale,
+                                        horizontal_scale=self.capture_horizontal_scale,
+                                    )
                                     last_teardrop_at = now_d
                             elif hit.kind == "teardrop":
                                 _reset_choice_cache()
                                 last_choice_sig = None
                                 last_choice_at = 0.0
-                                sig = self._bubble_text_sig(frame, self.capture_vertical_scale)
+                                sig = self._bubble_text_sig(
+                                    frame,
+                                    self.capture_vertical_scale,
+                                    horizontal_scale=self.capture_horizontal_scale,
+                                )
                                 is_same_teardrop = (
                                     last_teardrop_sig is not None
                                     and (now_d - last_teardrop_at) < self.SAME_TEARDROP_RETRY_GUARD
@@ -2420,7 +2442,11 @@ class Exploration(Runtime):
                                 _reset_choice_cache()
                                 last_choice_sig = None
                                 last_choice_at = 0.0
-                                sig = self._bubble_text_sig(frame, self.capture_vertical_scale)
+                                sig = self._bubble_text_sig(
+                                    frame,
+                                    self.capture_vertical_scale,
+                                    horizontal_scale=self.capture_horizontal_scale,
+                                )
                                 is_closing_same_line = (
                                     last_teardrop_sig is not None
                                     and not self._bubble_text_changed(last_teardrop_sig, sig)
@@ -2618,7 +2644,11 @@ class Exploration(Runtime):
                             try:
                                 d_hit = self._detector.detect(frame, include_waiting=False)
                                 if d_hit is not None and d_hit.kind == "teardrop":
-                                    d_sig = self._bubble_text_sig(frame, self.capture_vertical_scale)
+                                    d_sig = self._bubble_text_sig(
+                                        frame,
+                                        self.capture_vertical_scale,
+                                        horizontal_scale=self.capture_horizontal_scale,
+                                    )
                                     sig_changed = (
                                         harvest_last_passive_sig is None
                                         or self._bubble_text_changed(harvest_last_passive_sig, d_sig)
