@@ -148,7 +148,7 @@ def _get_group_gift_variants(
     On 万象收藏 category pages, completed per-group reward chests (orange gift circle on a golden
     bar with a top-right '!' badge) and the floating orange gift jump button share the same circular
     orange-and-white gift artwork as `gift_badge.png` (20x20) at roughly 1.85x-2.15x scale (~37-43px).
-    On 21:9 ultrawide the normalized frame squeezes the centred 16:9 page horizontally, so the
+    On 21:9 ultrawide the normalized frame squeezes the full-width page horizontally, so the
     glyphs also need horizontally squeezed variants (same ladder as `_get_badge_matcher`).
     """
     th, tw = tpl.shape[:2]
@@ -776,10 +776,6 @@ class _ClaimDriver:
     def scaled_dx(self, dx: int) -> int:
         """A reference-pixel horizontal offset measured on a squeezed frame."""
         return round(dx * self.horizontal_scale())
-
-    def click_panel(self, x: int, y: int, delay: float) -> bool:
-        """Click a hard-coded point inside the centred 16:9 panel band."""
-        return self.click(self.viewport().panel_x(x), y, delay)
 
     def click_hud(self, x: int, y: int, delay: float) -> bool:
         """Click a hard-coded point anchored to the nearest screen edge."""
