@@ -3,6 +3,7 @@ from threading import get_ident
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import cv2
 import numpy as np
 import pytest
 from maa.define import OCRResult, Rect
@@ -74,8 +75,62 @@ def test_to_uniform_ui_restores_16x9_16x10_and_21x9():
     assert album.to_uniform_ui(frame, vp_16x9).shape == (720, 1280, 3)
     assert album.to_uniform_ui(frame, vp_16x10).shape == (800, 1280, 3)
     uniform_21x9 = album.to_uniform_ui(frame, vp_21x9)
-    assert uniform_21x9.shape == (720, 1280, 3)
+    # 21:9 keeps the full height-scaled canvas width (1280 / horizontal_scale); cropping a centred
+    # 1280 band would cut off the left-anchored group anchors and the extra right-hand columns.
+    assert uniform_21x9.shape == (720, 1720, 3)
     assert uniform_21x9.base is None
+
+
+def test_to_uniform_ui_21x9_keeps_left_anchor_and_right_edge_columns():
+    vp_21x9 = GameViewport((5120, 2160), top=0, height=2160)
+    frame = np.full((720, 1280, 3), 240, dtype=np.uint8)
+    frame[100:130, 55:85] = 30  # squeezed left-anchored group anchor (natural x=80..111)
+    frame[300:320, 1180:1220] = 30  # squeezed right-edge column (natural x~1573..1627)
+    uniform = album.to_uniform_ui(frame, vp_21x9)
+    assert uniform.shape == (720, 1707, 3)
+    assert int(uniform[110, 80, 0]) < 120
+    assert int(uniform[310, 1600, 0]) < 120
+
+
+def test_nameplates_ultrawide_extended_grid_detects_extra_columns():
+    canvas = np.full((720, 1707, 3), 242, dtype=np.uint8)
+    # Two group anchor circles stay at the 16:9 left x (80..110) on 21:9.
+    canvas[104:134, 80:110] = 35
+    canvas[382:412, 80:110] = 35
+    # Group 1 row (y=313): slots 1, 7 and the extra 8th column (x=1455, only present on 21:9).
+    for x, shade in ((167, 40), (1271, 60), (1455, 80)):
+        canvas[306:320, x - 35 : x + 35] = shade
+    # Group 2 row (y=591): slots 2 and 6.
+    for x, shade in ((351, 100), (1087, 120)):
+        canvas[584:598, x - 35 : x + 35] = shade
+
+    patches = list(album.nameplates(canvas, "fish"))
+    assert len(patches) == 5
+    assert all(p.shape == (35, 170, 3) for p in patches)
+    assert sorted(int(p.min()) for p in patches) == [40, 60, 80, 100, 120]
+
+
+def test_nameplates_21x9_roundtrip_from_normalized_frame():
+    vp = GameViewport((5120, 2160), top=0, height=2160)
+    natural = np.full((720, 1707, 3), 242, dtype=np.uint8)
+    natural[104:134, 80:110] = 35
+    natural[306:320, 132:202] = 40  # column 1 (x=167)
+    natural[306:320, 1236:1306] = 40  # column 7 (x=1271)
+    normalized = cv2.resize(natural, (1280, 720), interpolation=cv2.INTER_AREA)
+    uniform = album.to_uniform_ui(normalized, vp)
+    assert uniform.shape == (720, 1707, 3)
+    patches = list(album.nameplates(uniform, "fish"))
+    assert len(patches) == 2
+
+
+def test_ultrawide_uniform_join_and_difference_cover_full_width():
+    rng = np.random.default_rng(11)
+    image = rng.integers(0, 255, (870, 1707, 3), dtype=np.uint8)
+    assert np.array_equal(album.join_frames([image[:720], image[150:870]]), image)
+    base = np.full((720, 1707, 3), 240, dtype=np.uint8)
+    scrolled = base.copy()
+    scrolled[100:610] = 60
+    assert album.difference(base, scrolled) > album.STABLE_DELTA
 
 
 @pytest.mark.parametrize("width,height", [(1280, 720), (2560, 1600)])
@@ -248,10 +303,10 @@ def test_header_crop_detects_left_hud_change_on_21x9_ultrawide():
     a = np.full((720, 1280, 3), 240, dtype=np.uint8)
     b = a.copy()
     # Mutate the left HUD header band in the normalized 21:9 frame (x=10..150, y=15..60).
-    # `to_uniform_ui()` crops this edge region out, so `header_crop` must inspect `norm`.
+    # `header_crop` maps the header with `hud_roi()` on the normalized frame so the squeezed
+    # left-edge title is tracked accurately instead of relying on reference pixel positions.
     b[15:60, 10:150] = 30
 
-    assert np.array_equal(album.to_uniform_ui(a, vp_21x9), album.to_uniform_ui(b, vp_21x9))
     diff = float(
         np.abs(
             album.header_crop(a, vp_21x9).astype(np.float32)
