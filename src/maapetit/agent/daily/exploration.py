@@ -2975,7 +2975,9 @@ class Exploration(Runtime):
                                 )
                                 is not None
                                 and (
-                                    claim_helpers.is_encyclopedia_bar_expanded(frame)
+                                    claim_helpers.is_encyclopedia_bar_expanded(
+                                        frame, self.capture_horizontal_scale
+                                    )
                                     or self.find_text(
                                         "收集度",
                                         roi=claim_helpers.ENCYCLOPEDIA_CAPSULE_ROI,

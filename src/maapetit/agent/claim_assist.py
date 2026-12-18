@@ -34,7 +34,9 @@ from maapetit.agent.game_view import (
     GameViewport,
     anchor_roi as _anchor_roi,
     hud_roi as _hud_roi,
-    anchor_roi as _anchor_roi,
+    hud_x as _hud_x,
+    panel_roi as _panel_roi,
+    panel_x as _panel_x,
 )
 from maapetit.agent.img_types import Frame
 
@@ -133,20 +135,25 @@ _BADGE_MATCHER_CACHE: dict[
     tuple[tuple[_BadgeCore, ...], tuple[_BadgeVariant, ...]],
 ] = {}
 _GROUP_GIFT_VARIANTS_CACHE: dict[
-    tuple[int, tuple[int, ...], int, int],
+    tuple[int, tuple[int, ...], int, int, float],
     tuple[_BadgeVariant, ...],
 ] = {}
 
 
-def _get_group_gift_variants(tpl: Frame) -> tuple[_BadgeVariant, ...]:
+def _get_group_gift_variants(
+    tpl: Frame, horizontal_scale: float = 1.0,
+) -> tuple[_BadgeVariant, ...]:
     """Build cached circular-masked ~2x variants for large right-column group gift chests & jump buttons.
 
     On 万象收藏 category pages, completed per-group reward chests (orange gift circle on a golden
     bar with a top-right '!' badge) and the floating orange gift jump button share the same circular
     orange-and-white gift artwork as `gift_badge.png` (20x20) at roughly 1.85x-2.15x scale (~37-43px).
+    On 21:9 ultrawide the normalized frame squeezes the centred 16:9 page horizontally, so the
+    glyphs also need horizontally squeezed variants (same ladder as `_get_badge_matcher`).
     """
     th, tw = tpl.shape[:2]
-    key = (id(tpl), tpl.shape, int(tpl[0, 0, 0]), int(tpl[th // 2, tw // 2, 0]))
+    hx = min(1.0, max(0.4, float(horizontal_scale)))
+    key = (id(tpl), tpl.shape, int(tpl[0, 0, 0]), int(tpl[th // 2, tw // 2, 0]), round(hx, 3))
     cached = _GROUP_GIFT_VARIANTS_CACHE.get(key)
     if cached is not None:
         return cached
@@ -155,21 +162,23 @@ def _get_group_gift_variants(tpl: Frame) -> tuple[_BadgeVariant, ...]:
     radius = min(tw, th) * 0.44
     yy, xx = np.mgrid[0:th, 0:tw]
     base_mask = (((xx - cx) ** 2 + (yy - cy) ** 2) <= radius**2).astype(np.uint8) * 255
+    h_scales = list(dict.fromkeys((1.0, hx, (1.0 + hx) / 2 if hx < 0.95 else 1.0)))
     variants: list[_BadgeVariant] = []
     seen_variants: set[tuple[int, int]] = set()
     for base_scale in (1.75, 1.90, 2.05, 2.20):
         for v_aspect in (1.0, 0.9):
-            nw = max(24, int(round(tw * base_scale)))
-            nh = max(24, int(round(th * base_scale * v_aspect)))
-            if (nw, nh) in seen_variants:
-                continue
-            seen_variants.add((nw, nh))
-            t_s = cv2.resize(tpl, (nw, nh), interpolation=cv2.INTER_LINEAR)
-            m_s = cv2.resize(base_mask, (nw, nh), interpolation=cv2.INTER_NEAREST)
-            m_bool = m_s > 0
-            m_count = max(1, int(np.count_nonzero(m_bool)))
-            m3 = cv2.merge([m_s, m_s, m_s])
-            variants.append((nw, nh, np.ascontiguousarray(t_s), np.ascontiguousarray(m3), m_bool, m_count))
+            for h_aspect in h_scales:
+                nw = max(18, int(round(tw * base_scale * h_aspect)))
+                nh = max(24, int(round(th * base_scale * v_aspect)))
+                if (nw, nh) in seen_variants:
+                    continue
+                seen_variants.add((nw, nh))
+                t_s = cv2.resize(tpl, (nw, nh), interpolation=cv2.INTER_LINEAR)
+                m_s = cv2.resize(base_mask, (nw, nh), interpolation=cv2.INTER_NEAREST)
+                m_bool = m_s > 0
+                m_count = max(1, int(np.count_nonzero(m_bool)))
+                m3 = cv2.merge([m_s, m_s, m_s])
+                variants.append((nw, nh, np.ascontiguousarray(t_s), np.ascontiguousarray(m3), m_bool, m_count))
 
     built = tuple(variants)
     if len(_GROUP_GIFT_VARIANTS_CACHE) >= 8:
@@ -186,20 +195,23 @@ def _hud_horizontal_scale(runtime: object) -> float:
     return viewport.horizontal_scale
 
 
-def _encyclopedia_group_gift_roi(frame: Frame) -> tuple[int, int, int, int]:
+def _encyclopedia_group_gift_roi(
+    frame: Frame, horizontal_scale: float = 1.0,
+) -> tuple[int, int, int, int]:
     """Return the right-column scan ROI for per-group reward chests & floating jump buttons.
 
-    ROIs are matched on the normalized 1280x720 frame, so the wide capture case that used
-    to need a live-frame right-edge anchor is already covered by `hud_roi()` callers.
+    ROIs are matched on the normalized 1280x720 frame. On 21:9 ultrawide the 万象收藏 page is
+    a full-width height-scaled UI: left-anchored columns keep their 16:9 x, the grid shows
+    extra columns, and the right-column chests/jump button stay pinned to the right screen
+    edge (x~=1145..1242 squeezed). Use the anchor union so the ROI covers every plausible
+    anchoring (raw reference, centred band and edge-pinned HUD).
     """
     fh, fw = frame.shape[:2]
-    rx, ry, rw, rh = ENCYCLOPEDIA_GROUP_GIFT_ROI
-    if fw > 1280:
-        nx = rx
-        nw = max(1, min(fw - nx, max(rw, fw - nx - 50)))
-        nh = min(rh, max(0, fh - ry))
-        return (nx, ry, nw, nh)
-    return ENCYCLOPEDIA_GROUP_GIFT_ROI
+    rx, ry, rw, rh = _anchor_roi(ENCYCLOPEDIA_GROUP_GIFT_ROI, horizontal_scale)
+    rx = max(0, min(fw - 1, rx))
+    rw = max(1, min(rw, fw - rx))
+    rh = max(1, min(rh, max(0, fh - ry)))
+    return (rx, ry, rw, rh)
 
 
 def _get_badge_matcher(
@@ -417,6 +429,7 @@ def find_encyclopedia_group_gifts(
     *,
     roi: tuple[int, int, int, int] | None = None,
     threshold: float = 0.72,
+    horizontal_scale: float = 1.0,
 ) -> list[tuple[int, int]]:
     """Detect large circular orange group gift chests and floating gift jump buttons on category pages.
 
@@ -428,11 +441,13 @@ def find_encyclopedia_group_gifts(
     th, tw = tpl.shape[:2]
     if tw < 14 or th < 14:
         return []
-    rx, ry, rw, rh = _encyclopedia_group_gift_roi(frame) if roi is None else roi
+    rx, ry, rw, rh = (
+        _encyclopedia_group_gift_roi(frame, horizontal_scale) if roi is None else roi
+    )
     if rw <= 0 or rh <= 0 or frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
         return []
     crop = frame[ry : ry + rh, rx : rx + rw]
-    min_side = max(24, int(round(min(tw, th) * 1.75 * 0.9)))
+    min_side = max(20, int(round(min(tw, th) * 1.75 * 0.9)))
     if crop.shape[0] < min_side or crop.shape[1] < min_side:
         return []
 
@@ -450,8 +465,8 @@ def find_encyclopedia_group_gifts(
     if num <= 1:
         return []
 
-    # Stage 2: circular-masked template match at ~1.75x-2.20x across 16:9 / 16:10 aspect ratios.
-    variants = _get_group_gift_variants(tpl)
+    # Stage 2: circular-masked template match at ~1.75x-2.20x across 16:9 / 16:10 / 21:9 aspect ratios.
+    variants = _get_group_gift_variants(tpl, horizontal_scale)
     crop_h, crop_w = crop.shape[:2]
     raw_hits: list[tuple[float, int, int]] = []
     for idx in range(1, num):
@@ -517,33 +532,60 @@ def frame_changed(prev: Frame | None, curr: Frame, roi: tuple[int, int, int, int
     return float(np.mean(diff)) > 2.5
 
 
-def encyclopedia_main_target(bx: int, by: int) -> tuple[str, int, int]:
-    """Map an orange gift badge on 万象收藏 main desk to its parent button center (never click the badge!)."""
+def encyclopedia_main_target(
+    bx: int, by: int, horizontal_scale: float = 1.0,
+) -> tuple[str, int, int]:
+    """Map an orange gift badge on 万象收藏 main desk to its parent button center (never click the badge!).
+
+    `bx`/`by` are badge coordinates on the normalized frame. On 21:9 ultrawide the desk buttons
+    can be anchored to the screen edges or to the centred 16:9 band, so each reference target
+    is tried under all three interpretations (raw reference, `panel_x`, `hud_x`) and the
+    closest one within tolerance wins. The returned click point is in the squeezed frame.
+    """
+    scale = min(1.0, max(0.4, float(horizontal_scale)))
+    pad = round(18 * scale)
+    max_dist = 150.0 * scale
     best: tuple[float, str, int, int] | None = None
-    for name, cx, cy in ENCYCLOPEDIA_MAIN_TARGETS:
-        if cx <= bx + 18 and cy >= by - 18:
-            dist = math.hypot(bx - cx, by - cy)
-            if dist <= 150.0 and (best is None or dist < best[0]):
-                best = (dist, name, cx, cy)
+    for name, ref_x, cy in ENCYCLOPEDIA_MAIN_TARGETS:
+        for cx in {ref_x, _panel_x(ref_x, scale), _hud_x(ref_x, scale)}:
+            if cx <= bx + pad and cy >= by - pad:
+                dist = math.hypot(bx - cx, by - cy)
+                if dist <= max_dist and (best is None or dist < best[0]):
+                    best = (dist, name, cx, cy)
     if best is not None:
         return (best[1], best[2], best[3])
-    return ("分类", max(40, bx - 46), min(680, by + 30))
+    return (
+        "分类",
+        max(_hud_x(40, scale), bx - round(46 * scale)),
+        min(680, by + round(30 * scale)),
+    )
 
 
-def is_encyclopedia_bar_expanded(frame: Frame | None) -> bool:
-    """Expanded bottom milestone progress bar fills (380..1160, 640..688) with dark brown."""
-    if frame is None or frame.ndim != 3 or frame.shape[0] < 688 or frame.shape[1] < 1160:
+def is_encyclopedia_bar_expanded(frame: Frame | None, horizontal_scale: float = 1.0) -> bool:
+    """Expanded bottom milestone progress bar fills its dark brown track.
+
+    The sample window (reference x=500..1020) sits inside the bar track under every 21:9
+    anchoring (full-width extended bar, centred 16:9 band or raw reference layout).
+    """
+    if frame is None or frame.ndim != 3:
         return False
-    hsv = cv2.cvtColor(frame[640:688, 380:1160], cv2.COLOR_BGR2HSV)
+    rx, ry, rw, rh = _panel_roi((500, 640, 520, 48), horizontal_scale)
+    if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
+        return False
+    hsv = cv2.cvtColor(frame[ry : ry + rh, rx : rx + rw], cv2.COLOR_BGR2HSV)
     return float(np.mean(hsv[:, :, 2] < 95)) >= 0.55
 
 
-def is_encyclopedia_top_tab_selected(frame: Frame | None, tab_x: int) -> bool:
+def is_encyclopedia_top_tab_selected(
+    frame: Frame | None, tab_x: int, horizontal_scale: float = 1.0,
+) -> bool:
     """Selected top sub-tab circle shows bright yellow in its lower half (y=45..63)."""
     if frame is None or frame.ndim != 3 or frame.shape[0] < 63:
         return False
-    x1 = max(0, tab_x - 14)
-    x2 = min(frame.shape[1], tab_x + 14)
+    scale = min(1.0, max(0.4, float(horizontal_scale)))
+    half = max(4, int(round(14 * scale)))
+    x1 = max(0, tab_x - half)
+    x2 = min(frame.shape[1], tab_x + half)
     patch = frame[45:63, x1:x2]
     if patch.size == 0:
         return False
@@ -902,16 +944,17 @@ class CollectionAssistVision:
         """Fast zero-OCR pre-check for claimable 万象收藏 cues (main desk, category, or group chests)."""
         if frame is None or frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
             return False
+        scale = self.horizontal_scale()
         all_badges = self.scan_gift_badges(frame) if badges is None else badges
         if all_badges and (
-            filter_badges_in_roi(all_badges, ENCYCLOPEDIA_MAIN_BADGE_ROI)
-            or filter_badges_in_roi(all_badges, ENCYCLOPEDIA_TOP_PILL_ROI)
-            or filter_badges_in_roi(all_badges, ENCYCLOPEDIA_MILESTONE_BAR_ROI)
-            or filter_badges_in_roi(all_badges, ENCYCLOPEDIA_CAPSULE_ROI)
-            or filter_badges_in_roi(all_badges, ENCYCLOPEDIA_CONTENT_GIFT_ROI)
+            filter_badges_in_roi(all_badges, _anchor_roi(ENCYCLOPEDIA_MAIN_BADGE_ROI, scale))
+            or filter_badges_in_roi(all_badges, _anchor_roi(ENCYCLOPEDIA_TOP_PILL_ROI, scale))
+            or filter_badges_in_roi(all_badges, _anchor_roi(ENCYCLOPEDIA_MILESTONE_BAR_ROI, scale))
+            or filter_badges_in_roi(all_badges, _anchor_roi(ENCYCLOPEDIA_CAPSULE_ROI, scale))
+            or filter_badges_in_roi(all_badges, _anchor_roi(ENCYCLOPEDIA_CONTENT_GIFT_ROI, scale))
         ):
             return True
-        return bool(find_encyclopedia_group_gifts(frame, self._badge_tpl))
+        return bool(find_encyclopedia_group_gifts(frame, self._badge_tpl, horizontal_scale=scale))
 
     @staticmethod
     def header_signature(frame: Frame | None, roi: tuple[int, int, int, int]) -> Frame | None:
@@ -1623,9 +1666,9 @@ def _claim_encyclopedia_collection_value_page(
                 continue
             left_page = True
             break
-        fh, fw = frame.shape[:2]
-        claim_roi = (100, 90, max(100, fw - 200), max(100, fh - 120))
-        badge_roi = (80, 90, max(100, fw - 160), max(100, fh - 120))
+        fh = frame.shape[0]
+        claim_roi = (100, 90, 1080, 600)
+        badge_roi = driver.anchor_roi((80, 90, 1120, 600))
         hit = driver.find_text(
             ("一键领取", "全部领取", "领取全部", "领取奖励", "领取"),
             roi=claim_roi,
@@ -1646,7 +1689,7 @@ def _claim_encyclopedia_collection_value_page(
         )
         if badges:
             bx, by = badges[0]
-            driver.click(max(60, bx - 24), min(fh - 35, by + 20), 0.75)
+            driver.click(max(driver.hud_x(60), bx - driver.scaled_dx(24)), min(fh - 35, by + 20), 0.75)
             _dismiss_encyclopedia_reward(driver)
             claimed += 1
             post_claim_settle_left = 2
@@ -1719,7 +1762,7 @@ def claim_encyclopedia_collection_value_page(
 
 def _claim_encyclopedia_content_badge(driver: _ClaimDriver, badge_pt: tuple[int, int]) -> None:
     bx, by = badge_pt
-    driver.click(max(70, bx - 16), min(605, by + 16), 0.8)
+    driver.click(max(driver.hud_x(70), bx - driver.scaled_dx(16)), min(605, by + 16), 0.8)
     if _dismiss_encyclopedia_reward(driver):
         return
     post_frame = driver.capture()
@@ -1768,9 +1811,11 @@ def _claim_encyclopedia_group_gift(
         driver.click_box(claim_btn.box, 0.8)
         _dismiss_encyclopedia_reward(driver)
         return "claimed"
-    if frame_changed(before_frame, post_frame, ENCYCLOPEDIA_SCROLL_DIFF_ROI):
+    if frame_changed(before_frame, post_frame, driver.anchor_roi(ENCYCLOPEDIA_SCROLL_DIFF_ROI)):
         return "scrolled"
-    after_gifts = find_encyclopedia_group_gifts(post_frame, badge_tpl, roi=group_roi)
+    after_gifts = find_encyclopedia_group_gifts(
+        post_frame, badge_tpl, roi=group_roi, horizontal_scale=driver.horizontal_scale(),
+    )
     if all(abs(pt[0] - gx) > 22 or abs(pt[1] - gy) > 22 for pt in after_gifts):
         return "claimed"
     return "noop"
@@ -1784,18 +1829,19 @@ def _find_next_encyclopedia_top_tab(
     horizontal_scale: float = 1.0,
 ) -> tuple[bool, tuple[int, int] | None]:
     top_badges = find_gift_badges_roi(
-        frame, badge_tpl, ENCYCLOPEDIA_TOP_PILL_ROI, threshold=0.76,
+        frame, badge_tpl, _anchor_roi(ENCYCLOPEDIA_TOP_PILL_ROI, horizontal_scale), threshold=0.76,
         horizontal_scale=horizontal_scale,
     )
+    scale = min(1.0, max(0.4, float(horizontal_scale)))
     selected_has_badge = False
     next_tab: tuple[int, int] | None = None
     for bx, by in top_badges:
-        tab_x = max(360, bx - 18)
+        tab_x = max(_panel_x(360, scale), bx - round(18 * scale))
         tab_y = max(44, min(62, by + 20))
-        if is_encyclopedia_top_tab_selected(frame, tab_x):
+        if is_encyclopedia_top_tab_selected(frame, tab_x, scale):
             selected_has_badge = True
             continue
-        if next_tab is None and all(abs(tab_x - tx) > 22 for tx in tried_tabs):
+        if next_tab is None and all(abs(tab_x - tx) > round(22 * scale) for tx in tried_tabs):
             next_tab = (tab_x, tab_y)
     return (selected_has_badge, next_tab)
 
@@ -1829,10 +1875,10 @@ def _claim_encyclopedia_category_page(
             continue
 
         # 1. Expanded bottom milestone bar -> click golden ticket circle center (bottom-left of badge).
-        bar_expanded = is_encyclopedia_bar_expanded(frame)
+        bar_expanded = is_encyclopedia_bar_expanded(frame, driver.horizontal_scale())
         if bar_expanded:
             bar_badges = find_gift_badges_roi(
-                frame, badge_tpl, ENCYCLOPEDIA_MILESTONE_BAR_ROI, threshold=0.76,
+                frame, badge_tpl, driver.anchor_roi(ENCYCLOPEDIA_MILESTONE_BAR_ROI), threshold=0.76,
                 horizontal_scale=driver.horizontal_scale(),
             )
             untried_bar = next(
@@ -1846,7 +1892,9 @@ def _claim_encyclopedia_category_page(
                 bucket = (bx // 16, by // 16)
                 attempt = bar_badge_attempts.get(bucket, 0) + 1
                 bar_badge_attempts[bucket] = attempt
-                driver.click(max(80, bx - 24), min(690, by + 20), 0.8)
+                driver.click(
+                    max(driver.hud_x(80), bx - driver.scaled_dx(24)), min(690, by + 20), 0.8,
+                )
                 dismissed = _dismiss_encyclopedia_reward(driver)
                 if dismissed:
                     bar_badge_attempts.pop(bucket, None)
@@ -1855,7 +1903,7 @@ def _claim_encyclopedia_category_page(
                     claimed += 1
                 continue
             if bar_settle_polls_left > 0 and frame_changed(
-                prev_bar_frame, frame, ENCYCLOPEDIA_MILESTONE_BAR_ROI
+                prev_bar_frame, frame, driver.anchor_roi(ENCYCLOPEDIA_MILESTONE_BAR_ROI)
             ):
                 prev_bar_frame = frame
                 bar_settle_polls_left -= 1
@@ -1874,20 +1922,20 @@ def _claim_encyclopedia_category_page(
             # Only expand the collapsed bottom-left 收集度 capsule immediately when the capsule
             # itself displays an orange gift badge (avoids needlessly expanding an empty tab).
             capsule_badges = find_gift_badges_roi(
-                frame, badge_tpl, ENCYCLOPEDIA_CAPSULE_ROI, threshold=0.76,
+                frame, badge_tpl, driver.anchor_roi(ENCYCLOPEDIA_CAPSULE_ROI), threshold=0.76,
                 horizontal_scale=driver.horizontal_scale(),
             )
             if capsule_badges:
                 expanded_bar_this_tab = True
                 bar_settle_polls_left = 2
                 prev_bar_frame = frame
-                driver.click_panel(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
+                driver.click_hud(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
                 continue
 
         # 2. Content-area gift icons carrying an orange gift badge (covers both far-right per-group
         #    chests at x~=1140 and multi-column grid cards such as 服饰->套装 across all 6 columns).
         content_badges = find_gift_badges_roi(
-            frame, badge_tpl, ENCYCLOPEDIA_CONTENT_GIFT_ROI, threshold=0.76,
+            frame, badge_tpl, driver.anchor_roi(ENCYCLOPEDIA_CONTENT_GIFT_ROI), threshold=0.76,
             horizontal_scale=driver.horizontal_scale(),
         )
         untried_content = _pick_untried_badge(content_badges, tried_content_badges)
@@ -1899,8 +1947,10 @@ def _claim_encyclopedia_category_page(
 
         # 2b. Large right-column per-group reward chests (orange gift + '!') and floating orange
         #     gift jump buttons — click their circular center directly instead of applying a corner offset.
-        group_roi = _encyclopedia_group_gift_roi(frame)
-        group_gifts = find_encyclopedia_group_gifts(frame, badge_tpl, roi=group_roi)
+        group_roi = _encyclopedia_group_gift_roi(frame, driver.horizontal_scale())
+        group_gifts = find_encyclopedia_group_gifts(
+            frame, badge_tpl, roi=group_roi, horizontal_scale=driver.horizontal_scale(),
+        )
         untried_group = _pick_untried_badge(group_gifts, tried_group_gifts, min_dist=22)
         if untried_group is not None:
             outcome = _claim_encyclopedia_group_gift(
@@ -1941,10 +1991,10 @@ def _claim_encyclopedia_category_page(
                 expanded_bar_this_tab = True
                 bar_settle_polls_left = 2
                 prev_bar_frame = frame
-                driver.click_panel(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
+                driver.click_hud(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
                 continue
             if scroll_steps < ENCYCLOPEDIA_MAX_SCROLL_STEPS and frame_changed(
-                last_scroll_frame, frame, ENCYCLOPEDIA_SCROLL_DIFF_ROI
+                last_scroll_frame, frame, driver.anchor_roi(ENCYCLOPEDIA_SCROLL_DIFF_ROI)
             ):
                 last_scroll_frame = frame
                 driver.scroll_viewport(_ENCYCLOPEDIA_SCROLL)
@@ -2017,15 +2067,15 @@ def _claim_encyclopedia_main_page(
         if not is_encyclopedia_main_header(driver.runtime, frame):
             if resident_mode:
                 break
-            driver.click(ENCYCLOPEDIA_RETURN_PT[0], ENCYCLOPEDIA_RETURN_PT[1], 0.8)
+            driver.click_hud(ENCYCLOPEDIA_RETURN_PT[0], ENCYCLOPEDIA_RETURN_PT[1], 0.8)
             continue
         badges = find_gift_badges_roi(
-            frame, badge_tpl, ENCYCLOPEDIA_MAIN_BADGE_ROI, threshold=0.76,
+            frame, badge_tpl, driver.anchor_roi(ENCYCLOPEDIA_MAIN_BADGE_ROI), threshold=0.76,
             horizontal_scale=driver.horizontal_scale(),
         )
         next_target: tuple[str, int, int] | None = None
         for bx, by in badges:
-            name, tx, ty = encyclopedia_main_target(bx, by)
+            name, tx, ty = encyclopedia_main_target(bx, by, driver.horizontal_scale())
             key = f"{name}:{tx // 20}:{ty // 20}"
             if key not in tried_main_targets:
                 tried_main_targets.add(key)

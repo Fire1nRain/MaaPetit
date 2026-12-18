@@ -10,7 +10,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from maapetit.agent.game_view import GameViewport, hud_x, panel_x
+from maapetit.agent.game_view import GameViewport, anchor_roi, hud_x, panel_x
 from maapetit.agent.claim_assist import (
     _get_badge_matcher,
     CollectionAssistVision,
@@ -41,10 +41,12 @@ from maapetit.agent.claim_assist import (
     REWARD_POPUP_PROMPT_ROI,
     claim_encyclopedia_category_page,
     claim_encyclopedia_collection_value_page,
+    claim_encyclopedia_main_page,
     claim_footprints_current_page,
     encyclopedia_main_target,
     find_encyclopedia_group_gifts,
     find_gift_badges_roi,
+    is_encyclopedia_bar_expanded,
     is_encyclopedia_main_header,
     is_encyclopedia_value_header,
 )
@@ -1662,6 +1664,184 @@ class TestResidentCollectionClaimAssist(unittest.TestCase):
         self.assertEqual(got_stuck_group, 0)
         self.assertEqual(len(stuck_clicks), 1)
 
+    @staticmethod
+    def _natural_ultrawide_page(scale: float, color: tuple[int, int, int] = (225, 240, 238)) -> np.ndarray:
+        """Create a height-scaled 21:9 natural UI canvas (width = 1280/scale, height 720)."""
+        return np.full((720, int(round(1280 / scale)), 3), color, dtype=np.uint8)
+
+    @staticmethod
+    def _squeeze_ultrawide_page(natural: np.ndarray, scale: float) -> np.ndarray:
+        """Normalize a full-width natural 21:9 page into the 1280x720 frame (horizontal squeeze only)."""
+        return cv2.resize(
+            natural, (int(round(natural.shape[1] * scale)), natural.shape[0]), interpolation=cv2.INTER_AREA
+        )
+
+    def test_encyclopedia_ultrawide_full_width_main_targets_group_gifts_and_capsule(self) -> None:
+        """21:9 万象收藏 is a full-width height-scaled UI: left/right controls are HUD-anchored, grid spans 8 columns."""
+        if not self.vision.ready:
+            self.skipTest("gift_badge template missing")
+        tpl = self.vision.badge_template
+        assert tpl is not None
+        vp = GameViewport((5120, 2160), 0, 2160)
+        scale = vp.horizontal_scale
+        natural_w = int(round(1280 / scale))
+
+        # 1. Main desk badge on 家具 (258, 478): left-anchored -> click lands on hud_x(258), not raw 258.
+        page = self._natural_ultrawide_page(scale)
+        self._paste_circular_badge(page, tpl, 280, 452)
+        main_frame = self._squeeze_ultrawide_page(page, scale)
+        hits = find_gift_badges_roi(
+            main_frame, tpl, anchor_roi(ENCYCLOPEDIA_MAIN_BADGE_ROI, scale), threshold=0.76,
+            horizontal_scale=scale,
+        )
+        self.assertEqual(len(hits), 1)
+        name, tx, ty = encyclopedia_main_target(hits[0][0], hits[0][1], scale)
+        self.assertEqual(name, "家具")
+        self.assertEqual((tx, ty), (vp.hud_x(258), 478))
+
+        clicks: list[tuple[int, int]] = []
+        state = ["main"]
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        class _UltrawideMainRuntime:
+            stopped = False
+            frame_viewport = vp
+
+            def find_text(self, keywords, *, roi=None, frame=None, exact=False):
+                del roi, frame, exact
+                kws = (keywords,) if isinstance(keywords, str) else tuple(keywords)
+                if state[0] == "main" and "万象收藏" in kws:
+                    return SimpleNamespace(text="万象收藏", box=(40, 20, 100, 30))
+                return None
+
+        def _click(x: int, y: int, _delay: float) -> bool:
+            clicks.append((x, y))
+            state[0] = "other"
+            return True
+
+        claimed = claim_encyclopedia_main_page(
+            _UltrawideMainRuntime(),
+            tpl,
+            resident_mode=True,
+            capture_fn=lambda: main_frame if state[0] == "main" else blank,
+            click_fn=_click,
+            is_stopped=lambda: False,
+        )
+        self.assertEqual(claimed, 0)
+        self.assertEqual(clicks[0], (vp.hud_x(258), 478))
+        self.assertTrue(
+            all(
+                pt == (vp.hud_x(ENCYCLOPEDIA_RETURN_PT[0]), ENCYCLOPEDIA_RETURN_PT[1])
+                for pt in clicks[1:]
+            ),
+            f"return X must use the HUD anchor, got {clicks}",
+        )
+
+        # 2. Right-column group chest is right-edge pinned: natural x = 1707 - (1280 - 1162).
+        chest_x = natural_w - (1280 - 1162)
+        page_chest = self._natural_ultrawide_page(scale, (232, 244, 245))
+        self._paste_circular_badge(page_chest, tpl, chest_x, 361, scale_x=1.9, scale_y=1.9)
+        chest_frame = self._squeeze_ultrawide_page(page_chest, scale)
+        self.assertEqual(find_encyclopedia_group_gifts(chest_frame, tpl), [])
+        gifts = find_encyclopedia_group_gifts(chest_frame, tpl, horizontal_scale=scale)
+        self.assertEqual(len(gifts), 1)
+        self.assertAlmostEqual(gifts[0][0], round(chest_x * scale), delta=5)
+        self.assertAlmostEqual(gifts[0][1], 361, delta=4)
+
+        # 3. Collapsed 收集度 capsule stays left-anchored (x~=76..282 natural); anchor union sees its badge.
+        page_capsule = self._natural_ultrawide_page(scale, (218, 239, 243))
+        self._paste_circular_badge(page_capsule, tpl, 332, 636)
+        capsule_frame = self._squeeze_ultrawide_page(page_capsule, scale)
+        self.assertEqual(
+            len(find_gift_badges_roi(
+                capsule_frame, tpl, anchor_roi(ENCYCLOPEDIA_CAPSULE_ROI, scale), threshold=0.76,
+                horizontal_scale=scale,
+            )),
+            1,
+        )
+
+        # 4. Milestone bar expanded check samples the centre region covered by both full-width and banded bars.
+        page_bar = self._natural_ultrawide_page(scale, (218, 239, 243))
+        page_bar[640:688, 380 : natural_w - 120] = (38, 48, 58)
+        bar_frame = self._squeeze_ultrawide_page(page_bar, scale)
+        self.assertTrue(is_encyclopedia_bar_expanded(bar_frame, scale))
+        self.assertFalse(is_encyclopedia_bar_expanded(capsule_frame, scale))
+
+        # 5. Resident zero-OCR pre-screen sees all three 21:9 cues.
+        vision_uw = CollectionAssistVision(horizontal_scale_fn=lambda: scale)
+        self.assertTrue(vision_uw.has_encyclopedia_cue(main_frame))
+        self.assertTrue(vision_uw.has_encyclopedia_cue(chest_frame))
+        self.assertTrue(vision_uw.has_encyclopedia_cue(capsule_frame))
+
+    def test_encyclopedia_category_page_ultrawide_clicks_hud_capsule_and_right_gift(self) -> None:
+        if not self.vision.ready:
+            self.skipTest("gift_badge template missing")
+        tpl = self.vision.badge_template
+        assert tpl is not None
+        vp = GameViewport((5120, 2160), 0, 2160)
+        scale = vp.horizontal_scale
+        natural_w = int(round(1280 / scale))
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        # Collapsed 收集度 capsule with badge (left-anchored) -> click expands via hud_x(180).
+        page_capsule = self._natural_ultrawide_page(scale, (218, 239, 243))
+        self._paste_circular_badge(page_capsule, tpl, 332, 636)
+        capsule_frame = self._squeeze_ultrawide_page(page_capsule, scale)
+
+        state = ["capsule"]
+        clicks: list[tuple[int, int]] = []
+
+        class _UltrawideCategoryRuntime:
+            stopped = False
+            frame_viewport = vp
+
+            def find_text(self, *_a, **_kw):
+                return None
+
+        def _click_capsule(x: int, y: int, _delay: float) -> bool:
+            clicks.append((x, y))
+            state[0] = "done"
+            return True
+
+        got = claim_encyclopedia_category_page(
+            _UltrawideCategoryRuntime(),
+            tpl,
+            return_to_main=False,
+            capture_fn=lambda: capsule_frame if state[0] == "capsule" else blank,
+            click_fn=_click_capsule,
+            is_stopped=lambda: False,
+        )
+        self.assertEqual(got, 0)
+        self.assertEqual(clicks, [(vp.hud_x(180), 656)])
+
+        # Floating right-column jump gift (right-edge pinned) -> clicked at its squeezed centre.
+        jump_x = natural_w - (1280 - 1161)
+        page_jump = self._natural_ultrawide_page(scale, (232, 244, 245))
+        self._paste_circular_badge(page_jump, tpl, jump_x, 582, scale_x=2.0, scale_y=2.0)
+        jump_frame = self._squeeze_ultrawide_page(page_jump, scale)
+        page_jump_done = self._natural_ultrawide_page(scale, (232, 244, 245))
+        jump_done_frame = self._squeeze_ultrawide_page(page_jump_done, scale)
+
+        state2 = ["jump"]
+        clicks2: list[tuple[int, int]] = []
+
+        def _click_jump(x: int, y: int, _delay: float) -> bool:
+            clicks2.append((x, y))
+            state2[0] = "done"
+            return True
+
+        got_jump = claim_encyclopedia_category_page(
+            _UltrawideCategoryRuntime(),
+            tpl,
+            return_to_main=False,
+            capture_fn=lambda: jump_frame if state2[0] == "jump" else jump_done_frame,
+            click_fn=_click_jump,
+            is_stopped=lambda: False,
+        )
+        self.assertEqual(got_jump, 1)
+        self.assertEqual(len(clicks2), 1)
+        self.assertAlmostEqual(clicks2[0][0], round(jump_x * scale), delta=5)
+        self.assertAlmostEqual(clicks2[0][1], 582, delta=4)
 
     def test_footprints_sidebar_cue_covers_every_anchor(self) -> None:
         """A badge at any of the three plausible layouts must still be seen."""

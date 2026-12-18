@@ -1164,7 +1164,7 @@ class ClaimEncyclopediaAction(CustomAction):
             and runtime.find_text(ENCYCLOPEDIA_CATEGORY_KEYWORDS, roi=ENCYCLOPEDIA_CATEGORY_HEADER_ROI, frame=frame)
             is not None
             and (
-                is_encyclopedia_bar_expanded(frame)
+                is_encyclopedia_bar_expanded(frame, horizontal_scale_of(runtime))
                 or runtime.find_text("收集度", roi=ENCYCLOPEDIA_CAPSULE_ROI, frame=frame) is not None
             )
         )
