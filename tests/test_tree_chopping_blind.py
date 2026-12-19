@@ -40,17 +40,27 @@ def test_single_tree_and_validation():
             BlindLayout.parse(params)
 
 
-def test_blind_chop_and_stop():
+@pytest.mark.parametrize('auto_pickup', [True, False])
+def test_blind_chop_and_stop(auto_pickup):
     rt = Mock(stopped=False)
     rt.display_profile = tc.Runtime.display_profile
     with patch.object(tc, 'ensure_axe_equipped', return_value=True), patch.object(tc, '_ensure_walk_mode'), \
             patch.object(tc, '_hold_binding_timed') as pulse, patch.object(tc, '_has_vitality_exhausted_toast', return_value=False), \
             patch.object(tc, '_execute_chop_and_pickup', side_effect=[('ok', 0, 'east'), ('no_stamina', 0, 'west')]) as chop:
-        assert run_blind_tree_route(rt, BlindLayout(rows=1, columns=3, chop_hold_s=3.2))
+        from maapetit.agent.client_events import tree_task, report_tree_count
+        import json
+        with patch("maapetit.agent.client_events._write_event_line") as emit:
+            with tree_task(42):
+                assert run_blind_tree_route(rt, BlindLayout(rows=1, columns=3, chop_hold_s=3.2, auto_pickup=auto_pickup))
+            report_tree_count(99)
+            emit.assert_called_once()
+            prefix = "__MAAPETIT_TREE_COUNT_V1__"
+            assert emit.call_args.args[0].startswith(prefix)
+            assert json.loads(emit.call_args.args[0][len(prefix):]) == {"task": 42, "unit": "actions", "count": 1}
         assert [c.kwargs['forced_tree_dir'] for c in chop.call_args_list] == ['east', 'west']
         assert chop.call_args.kwargs['face_seconds'] == 0.02
         assert chop.call_args.kwargs['face_wait_s'] == 0.5
-        assert chop.call_args.kwargs['pickup_hold_s'] == 1.0
+        assert chop.call_args.kwargs['pickup_hold_s'] == (1.0 if auto_pickup else None)
         assert chop.call_args.kwargs['chop_hold_s'] == 3.2
         assert pulse.call_args.args[1:] == ('backward', 0.02)
         assert rt.hold_key.call_args.args == ('backward', 0.48)
@@ -254,7 +264,7 @@ def test_blind_task_defaults_match_runtime():
     params = node['custom_action_param'].copy()
     assert params['route_style'] == options['TreeChopping_Route']['default_case'] == tc.DEFAULT_ROUTE_STYLE == 'line'
     assert params['chop_hold_s'] == float(options['TreeChopping_ChopHold']['inputs'][0]['default']) == 3.5
-    assert config['task'][0]['option'] == ['TreeChopping_Route']
+    assert config['task'][0]['option'] == ['TreeChopping_Route', 'TreeChopping_IntervalNotify']
     switch = options['TreeChopping_AutoPickup']
     assert switch['type'] == 'switch' and switch['default_case'] == 'Yes'
     assert params['auto_pickup'] is BlindLayout.parse({}).auto_pickup is True

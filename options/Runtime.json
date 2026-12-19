@@ -2,6 +2,7 @@
   "global_option": [
     "FocusLostBehavior",
     "TaskKeepAwake",
+    "TaskUidMask",
     "GameDisplayProfile",
     "MouseMotionSpeed",
     "DirectMLAcceleration",
@@ -10,16 +11,24 @@
   ],
   "setting": [
     {
-      "name": "runtime_behavior",
-      "label": "$setting.runtime_behavior.label",
+      "name": "game_engine",
+      "label": "$setting.game_engine.label",
+      "option": [
+        "GameDisplayProfile",
+        "DirectMLAcceleration",
+        "PlayerPositionCalibration"
+      ],
+      "default_expand": true
+    },
+    {
+      "name": "task_behavior",
+      "label": "$setting.task_behavior.label",
       "option": [
         "FocusLostBehavior",
         "TaskKeepAwake",
-        "GameDisplayProfile",
+        "TaskUidMask",
         "MouseMotionSpeed",
-        "DirectMLAcceleration",
-        "NetworkReconnect",
-        "PlayerPositionCalibration"
+        "NetworkReconnect"
       ],
       "default_expand": true
     }
@@ -75,6 +84,16 @@
         { "name": "Off", "label": "$option.TaskKeepAwake.case.Off" },
         { "name": "System", "label": "$option.TaskKeepAwake.case.System" },
         { "name": "Display", "label": "$option.TaskKeepAwake.case.Display" }
+      ]
+    },
+    "TaskUidMask": {
+      "type": "switch",
+      "label": "$option.TaskUidMask.label",
+      "description": "$option.TaskUidMask.description",
+      "default_case": "Yes",
+      "cases": [
+        { "name": "Yes", "label": "$option.common.on" },
+        { "name": "No", "label": "$option.common.off" }
       ]
     },
     "GameDisplayProfile": {

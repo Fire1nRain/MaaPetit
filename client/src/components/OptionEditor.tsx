@@ -19,7 +19,7 @@ import {
   isSpecialTaskLocked,
 } from '@/utils/lockedSecrets';
 import { useAppStore } from '@/stores/appStore';
-import { isControllerAllowed, isResourceAllowed } from '@/stores/helpers';
+import { createDefaultOptionValue, isControllerAllowed, isResourceAllowed } from '@/stores/helpers';
 import { useShallow } from 'zustand/react/shallow';
 import { loadIconAsDataUrl, resolveI18nText, useResolvedContent } from '@/services/contentResolver';
 import type { OptionValue, CaseItem, InputItem, OptionDefinition } from '@/types/interface';
@@ -603,7 +603,11 @@ export function OptionEditor({
   if (!optionDef) return null;
 
   // 全局作用域下顶层值取自 globalOptionValues；否则用传入的 value
-  const effectiveValue = globalScope ? (value ?? globalOptionValues[optionKey]) : value;
+  const storedValue = globalScope ? (value ?? globalOptionValues[optionKey]) : value;
+  // 首次启动可能还没有全局配置，开关和嵌套选项均应按清单默认值显示。
+  const effectiveValue = storedValue ?? (globalScope && optionDef.type === 'switch'
+    ? createDefaultOptionValue(optionDef)
+    : undefined);
   // 统一提交入口：全局作用域写 globalOptionValues，否则写任务实例
   const commitOptionValue = (next: OptionValue) => {
     if (globalScope) {
@@ -1203,13 +1207,11 @@ function OptionSelectComboBox({
 
   const closeDropdown = useCallback(() => {
     setOpen(false);
-    setSearchQuery('');
     setActiveIndex(-1);
   }, []);
 
   const closeAndFocusTrigger = useCallback(() => {
     setOpen(false);
-    setSearchQuery('');
     setActiveIndex(-1);
     triggerRef.current?.focus({ preventScroll: true });
   }, []);
@@ -1223,6 +1225,7 @@ function OptionSelectComboBox({
   });
 
   const openDropdown = () => {
+    // Keep the filtered list stable throughout the previous exit animation.
     setSearchQuery('');
     const idx = options.findIndex((opt) => opt.value === value);
     setActiveIndex(idx >= 0 ? idx : options.length > 0 ? 0 : -1);
@@ -1330,11 +1333,14 @@ function OptionSelectComboBox({
     : undefined;
 
   const menuNode =
-    open && !isDisabled && dropdownPos ? (
+    !isDisabled && dropdownPos ? (
       <div
         ref={menuRef}
+        inert={!open}
+        aria-hidden={!open}
+        data-mp-select-menu="true"
         className={clsx(
-          'mxu-overlay-surface fixed overflow-hidden rounded-[10px] border border-border-strong bg-bg-elevated shadow-[var(--mp-shadow-popover)] flex flex-col animate-in fade-in zoom-in-95 duration-100',
+          'mxu-overlay-surface fixed overflow-hidden rounded-[10px] border border-border-strong bg-bg-elevated shadow-[var(--mp-shadow-popover)] flex flex-col',
           portalZClass,
         )}
         style={{
@@ -1343,6 +1349,7 @@ function OptionSelectComboBox({
           left: dropdownPos.left,
           width: dropdownPos.width,
           maxHeight: dropdownPos.maxHeight,
+          transformOrigin: dropdownPos.bottom != null ? 'bottom' : 'top',
         }}
       >
         {/* 搜索输入框 */}
@@ -1385,6 +1392,7 @@ function OptionSelectComboBox({
                   id={optionId}
                   type="button"
                   data-index={index}
+                    style={{ animationDelay: Math.min(5, dropdownPos.bottom != null ? filteredOptions.length - index - 1 : index) * 22 + 'ms' }}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
                     onChange(opt.value);

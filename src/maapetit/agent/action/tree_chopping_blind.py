@@ -9,6 +9,7 @@ from typing import Literal, NamedTuple
 import cv2
 import numpy as np
 
+from maapetit.agent.client_events import report_tree_count
 from maapetit.agent.img_types import Frame
 from . import tree_chopping as tc
 
@@ -209,6 +210,7 @@ def run_blind_tree_route(
                 shift = _background_shift(frame, previous_pickup[0])
                 runtime.log(f"盲砍测距 列{column + 1} 第{row + 1}棵 面树至本棵结束 背景 {shift}", detail=True)
             done += 1
+            report_tree_count(done, "actions")
             runtime.log(f"盲砍：已完成 {done}/{total} 个点位。")
         return not runtime.stopped
     except tc.NavigationError:

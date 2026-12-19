@@ -42,11 +42,11 @@ INLAND_SIDE_READY_MAX_DIST_PX: float = 395.0
 INLAND_LOWER_READY_MIN_Y: float = 430.0
 INLAND_LOWER_READY_MAX_DIST_PX: float = 520.0
 INLAND_CORNER_TURN_MIN_DEG: float = 22.0
-INLAND_CORNER_READY_MIN_Y: float = 135.0
+INLAND_CORNER_READY_MIN_Y: float = 175.0
 INLAND_CORNER_READY_MAX_DIST_PX: float = 465.0
 INLAND_CORNER_READY_MIN_SIDE_PX: float = 90.0
-INLAND_AT_SHORE_READY_MIN_Y: float = 185.0
-INLAND_AT_SHORE_READY_MAX_DIST_PX: float = 385.0
+INLAND_AT_SHORE_READY_MIN_Y: float = 200.0
+INLAND_AT_SHORE_READY_MAX_DIST_PX: float = 335.0
 INLAND_BOTTOM_FIRST_Y_WEIGHT: float = 1.5
 
 INLAND_AI_CONF_FISH: float = 0.35
@@ -72,7 +72,7 @@ _RIPPLE_MIN_RATIO: float = 0.11
 SkipZone = tuple[float, float, float]  # (cx, cy, expire_at_monotonic)
 
 
-def _build_inland_exclusion_mask(
+def build_inland_exclusion_mask(
     bgr: Frame,
     *,
     player_xy: tuple[float, float] = PLAYER_SCREEN_CENTER,
@@ -161,6 +161,7 @@ def detect_inland_fish_shadows(
     exclude_xy: tuple[float, float] | None = None,
     mask_route_line: bool = True,
     water_mask: Frame | None = None,
+    exclusion_mask: Frame | None = None,
     use_inland_seg: bool = True,
     inland_segmenter: InlandSegmenterAI | None = None,
 ) -> list[FishShadow]:
@@ -177,11 +178,15 @@ def detect_inland_fish_shadows(
             if seg_res is not None and seg_res.water_px >= 2500:
                 eff_water = seg_res.water_mask
 
-    hud_and_land = _build_inland_exclusion_mask(
-        bgr,
-        player_xy=player_xy,
-        mask_route_line=mask_route_line,
-        water_mask=eff_water,
+    hud_and_land = (
+        exclusion_mask
+        if exclusion_mask is not None
+        else build_inland_exclusion_mask(
+            bgr,
+            player_xy=player_xy,
+            mask_route_line=mask_route_line,
+            water_mask=eff_water,
+        )
     )
     eff_max_y = int(bgr.shape[0]) if max_y is None else int(max_y)
     ai_hits = list(

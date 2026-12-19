@@ -293,7 +293,7 @@ export function NotificationSection() {
   return (
     <section id="section-notification" className="space-y-4">
       {!desktop && <p className="text-xs text-text-secondary">{t('notification.hiddenFields')}</p>}
-      <h2 className="text-base font-bold text-text-primary">{t('notification.title')}</h2>
+      <h2 className="text-base font-bold text-text-primary">{t('settings.nav.notification')}</h2>
 
       {/* 投递条件白卡 */}
       <div className="mp-card">
@@ -354,37 +354,6 @@ export function NotificationSection() {
               value={delivery.sendWhenStopped}
               onChange={(v) => setExternalNotificationDelivery({ sendWhenStopped: v })}
               disabled={!delivery.enable}
-            />
-          </div>
-        </div>
-        <div className="mp-set-row">
-          <div className="mp-set-row-left">
-            <div className="mp-set-row-label">
-              <span>{t('notification.botCommands')}</span>
-              <HelpTip alwaysVisible content={t('notification.botCommandsHint')} />
-            </div>
-          </div>
-          <div className="mp-set-row-right">
-            <SwitchButton
-              ariaLabel={t('notification.botCommands')}
-              value={delivery.botCommands === true}
-              onChange={(v) => setExternalNotificationDelivery({ botCommands: v })}
-            />
-          </div>
-        </div>
-        <div className="mp-set-row">
-          <div className="mp-set-row-left">
-            <div className={clsx('mp-set-row-label', delivery.botCommands !== true && '!text-text-muted')}>
-              <span>{t('notification.botControl')}</span>
-              <HelpTip alwaysVisible content={t('notification.botControlHint')} />
-            </div>
-          </div>
-          <div className="mp-set-row-right">
-            <SwitchButton
-              ariaLabel={t('notification.botControl')}
-              value={delivery.botControl === true}
-              onChange={(v) => setExternalNotificationDelivery({ botControl: v })}
-              disabled={delivery.botCommands !== true}
             />
           </div>
         </div>
@@ -855,6 +824,7 @@ export function NotificationSection() {
         </div>
         {[
           { example: progressPreview, label: t('notificationReport.intervalPreview') },
+          { example: reportPreview(language, detailLevel, includeFishingStats, 'tree'), label: t('notificationReport.treePreview') },
           { example: preview, label: t('notificationReport.endPreview') },
         ].map(({ example, label }) => (
           <figure key={label} className="m-0 min-w-0">
@@ -877,6 +847,20 @@ export function NotificationSection() {
         targets={desktop ? receivers : undefined}
         onChange={sendOnRadiantCatch => setExternalNotificationDelivery({ sendOnRadiantCatch })} />
       {desktop && <SubscriptionLinks />}
+
+      <div className="mp-card p-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="mp-card-title">{t('notification.botRemoteRedirectTitle')}</h3>
+          <p className="text-xs text-text-muted">{t('notification.botRemoteRedirectHint')}</p>
+        </div>
+        <button
+          type="button"
+          className="mp-btn mp-btn-sm"
+          onClick={() => useAppStore.getState().setSettingsTargetSection('remote#card-bot-control')}
+        >
+          {t('notification.botRemoteRedirectAction')} →
+        </button>
+      </div>
     </section>
   );
 }

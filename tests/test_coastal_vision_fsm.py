@@ -346,11 +346,11 @@ class ReticleServoAndAimFsmTests(unittest.TestCase):
         fish = cv_mod.FishShadow(900, 340, 400, 82, (880, 325, 40, 30), 180, False, "ai_fish")
         # Intermediate x positions from the camera before the final solid lock.
         for enabled, visible, positions, expected, waits_ms in (
-            (True, True, [700, 700], [1344], [120, 30, 30]),  # Repeated capture: wait for fresh feedback.
-            (True, True, [865], [1344], [120, 65]),  # A near miss turns solid without nudging.
-            (True, True, [700, 840], [1344], [120, 30, 65]),  # Still moving, then locks.
-            (True, True, [], [1344], [120]),  # Instant hit does not need an extra sample.
-            (True, False, [700], [400, 400], [65, 65]),
+            (True, True, [700, 700], [1344], [95, 30, 30]),  # Repeated capture: wait for fresh feedback.
+            (True, True, [865], [1344], [95, 65]),  # A near miss turns solid without nudging.
+            (True, True, [700, 840], [1344], [95, 30, 65]),  # Still moving, then locks.
+            (True, True, [], [1344], [95]),  # Instant hit does not need an extra sample.
+            (True, False, [700], [400, 400], [50, 50]),
             (False, True, [700], [320, 320], [65, 65]),
         ):
             with self.subTest(enabled=enabled, visible=visible, positions=positions):
@@ -378,7 +378,7 @@ class ReticleServoAndAimFsmTests(unittest.TestCase):
                     )
                 self.assertEqual(result.status, "hit_cast")
                 self.assertEqual([c.args[1:] for c in move.call_args_list], [(chunk, 0) for dx in expected for chunk in ([448] * 3 if dx == 1344 else [dx])])
-                self.assertEqual([round(sec * 1000) for sec in waits if 0.02 <= sec < 0.2], waits_ms)
+                self.assertEqual([round(sec * 1000) for sec in waits[1:] if 0.02 <= sec < 0.2], waits_ms)
                 if len(expected) == 1:
                     self.assertEqual(tracker.reticle_gain, (4.0, 4.0))
 
@@ -1262,6 +1262,305 @@ class ReticleServoAndAimFsmTests(unittest.TestCase):
         assert trial.current is not None
         self.assertTrue(trial.current.association_valid)
         self.assertEqual(trial.current.fish_xy, (728.0, 200.0))
+
+    def test_flick_startup_reuse_unseen_confirm_fast_settle_and_scaled_cancel(self) -> None:
+        from dataclasses import replace
+
+        f0 = np.zeros((720, 1280, 3), dtype=np.uint8)
+        f1 = np.full((720, 1280, 3), 25, dtype=np.uint8)
+        f2 = np.full((720, 1280, 3), 50, dtype=np.uint8)
+        target = cv_mod.FishShadow(640.0, 340.0, 400, 82.0, (620, 325, 40, 30), 180.0, False, "ai_fish")
+        hit = cv_mod.CastReticle("hit", 640, 340, 0.95, 0.97, 0, 195)
+        miss_far = cv_mod.CastReticle("miss", 640, 240, 0.9, 0.4, 8, 50)
+        red = cv_mod.CastReticle("red", 760, 420, 0.9, 0.8, 0, 100)
+
+        # 1. initial_frame skips pre-LMB capture; flick uses 0.16s hold while adaptive pond keeps 0.36s.
+        for amode, exp_hold in ((None, 0.16), ("pond", 0.36)):
+            caps, sleeps = [0], []
+            rt = SimpleNamespace(
+                stopped=False, controller=object(), capture_vertical_scale=1.0, frame_viewport=None,
+                capture=lambda c=caps: (c.__setitem__(0, c[0] + 1), f1)[1],
+                sleep=sleeps.append, log=lambda *_a, **_kw: None, find_text=lambda *_a, **_kw: None,
+            )
+            with (
+                patch("maapetit.agent.navigation.controller.relative_camera", return_value=True),
+                patch.object(fv_mod, "set_left_hold", return_value=True),
+            ):
+                r = cv_mod.aim_and_cast_reticle(
+                    rt, SimpleNamespace(release=lambda: None, check=lambda: None),  # type: ignore[arg-type]
+                    SimpleNamespace(detect_cast_reticle=lambda *_a, **_kw: hit),  # type: ignore[arg-type]
+                    SimpleNamespace(tool_tab_ready=False),  # type: ignore[arg-type]
+                    mode="strict", ocean_side="left", initial_target=target, direct_first_move=True,
+                    adaptive_mode=amode, verify_fish_before_release=False, initial_frame=f0,
+                )
+            self.assertEqual((r.status, caps[0], round(sleeps[0], 2)), ("hit_cast", 1, exp_hold))
+
+        # 2. _FlickSettler fast_exit_far exits on sample 2 when far (>50px) and trailing <=18px.
+        tr = cv_mod.CoastalAdaptiveTracker()
+        tr.record_reticle_gain(4.0, 4.0)
+        servo = cv_mod._ReticleServo(tr, 1.0, flick=True)
+        settler = cv_mod._FlickSettler()
+        settler.start()
+        tk = cv_mod._TrackedFish.from_live(target, 0.0)
+        rt_n = SimpleNamespace(log=lambda *_a, **_kw: None, stopped=False, capture=lambda: f1, sleep=lambda _s: None)
+        a1, _ = settler.observe(ret=miss_far, frame=f1, cur_target=tk, move_bg=(0.0, 0.0), last_step_bg=(0.0, 0.0), servo=servo, tracker=tr, trial=None, runtime=rt_n)  # type: ignore[arg-type]
+        a2, _ = settler.observe(ret=replace(miss_far, cy=254), frame=f2, cur_target=tk, move_bg=(0.0, 0.0), last_step_bg=(0.0, 0.0), servo=servo, tracker=tr, trial=None, runtime=rt_n)  # type: ignore[arg-type]
+        self.assertEqual((a1, a2), ("continue", "done"))
+
+        # 3. _confirm_verified_hit: reuse_frame skips capture & camera.observe; unseen fragmented/chained
+        # rings run 65ms recheck and fail closed (timeout) when <120ms deadline headroom remains.
+        cam_obs = [0]
+        fake_cam = SimpleNamespace(observe=lambda _f: cam_obs.__setitem__(0, cam_obs[0] + 1), move_shift=(0.0, 0.0), consume_fish_shift=lambda: (0.0, 0.0))
+        res_reuse = cv_mod._confirm_verified_hit(
+            ret=hit, phase=cv_mod._ApproachTarget(target=tk), now_t=0.5, aim_deadline=4.5, center_nudges_done=1,
+            quality_policy="all", runtime=SimpleNamespace(stopped=False, capture=lambda: self.fail("no cap"), sleep=lambda _s: None, log=lambda *_a, **_kw: None),  # type: ignore[arg-type]
+            servo=servo, evidence=cv_mod._AimEvidence(last_frame=f0), detect_reticle=lambda *_a: self.fail("no det"),
+            scan_fish=lambda *_a: [target], abort_check=None, move_fn=lambda *_a, **_kw: True,
+            monotonic_fn=lambda: 0.5, camera=fake_cam, reuse_frame=f1, reuse_anchor_xy=(620, 340),  # type: ignore[arg-type]
+        )
+        self.assertEqual((isinstance(res_reuse, cv_mod._ExitHitLocked), cam_obs[0]), (True, 0))
+
+        for cu, cf, tr_n, dl, exp_t in (
+            (False, True, 4, 4.5, cv_mod._RecheckContinue),
+            (False, True, 2, 4.5, cv_mod._ExitHitLocked),
+            (True, False, 0, 0.10, cv_mod._ExitNeedCancelPull),
+            (False, True, 4, 0.10, cv_mod._ExitNeedCancelPull),
+        ):
+            sl_u, seq_u = [], iter([replace(hit, transitions=tr_n), cv_mod.CastReticle("miss", 640, 340, 0.9, 0.4, 8, 50)])
+            ru = cv_mod._confirm_verified_hit(
+                ret=replace(hit, transitions=tr_n), phase=cv_mod._ApproachTarget(target=tk), now_t=0.0,
+                aim_deadline=dl, center_nudges_done=0, quality_policy="all",
+                runtime=SimpleNamespace(stopped=False, capture=lambda: f1, sleep=sl_u.append, log=lambda *_a, **_kw: None),  # type: ignore[arg-type]
+                servo=servo, evidence=cv_mod._AimEvidence(last_frame=f0), detect_reticle=lambda *_a, it=seq_u: next(it),
+                scan_fish=lambda *_a: [], abort_check=None, move_fn=lambda *_a, **_kw: True,
+                monotonic_fn=lambda: 0.0, confirm_unseen_hit=cu, confirm_fragmented_unseen_hit=cf,
+            )
+            self.assertIsInstance(ru, exp_t)
+            if dl > 1.0:
+                self.assertEqual(len(sl_u), 1 if tr_n >= 4 else 0)
+
+        # 4. Scaled cancel pull: stale red (fast_red_release=False) does NOT shortcut even on abort_triggered=True,
+        # while high-DPI pull scales past 480/260 into chunked moves and reaches red.
+        tr_hi = cv_mod.CoastalAdaptiveTracker()
+        tr_hi.record_reticle_gain(6.0, 8.0)
+        sv_hi = cv_mod._ReticleServo(tr_hi, 1.0, flick=True)
+        ev_red = cv_mod._AimEvidence(last_frame=f0, last_ret=red)
+        moves_c: list[tuple[int, int]] = []
+        plan_stale = cv_mod._execute_cancel_pull(
+            cv_mod._ExitNeedCancelPull("duration_reached", abort_triggered=True, target=tk),
+            runtime=SimpleNamespace(stopped=False, controller=object(), capture=lambda: f1, sleep=lambda _s: None, log=lambda *_a, **_kw: None),  # type: ignore[arg-type]
+            servo=sv_hi, evidence=ev_red, detect_reticle=lambda *_a: miss_far,
+            move_fn=lambda _c, dx, dy, **_kw: moves_c.append((dx, dy)),
+            ocean_side="right", cancel_direction="left", verify_fish_before_release=True,
+            quality_policy="all", track_coastal_target=True, fast_red_release=False, scaled_cancel_pull=True,
+        )
+        self.assertTrue(isinstance(plan_stale, cv_mod._ReleaseCancelled) and not plan_stale.on_red and len(moves_c) > 7)
+        ev_fresh = cv_mod._AimEvidence(last_frame=f1, last_ret=red)
+        plan_fresh = cv_mod._execute_cancel_pull(
+            cv_mod._ExitNeedCancelPull("timeout", abort_triggered=False, target=tk),
+            runtime=SimpleNamespace(stopped=False, controller=object(), capture=lambda: f1, sleep=lambda _s: None, log=lambda *_a, **_kw: None),  # type: ignore[arg-type]
+            servo=sv_hi, evidence=ev_fresh, detect_reticle=lambda *_a: self.fail("should shortcut"),
+            move_fn=lambda *_a, **_kw: self.fail("should not move"),
+            ocean_side="right", cancel_direction="left", verify_fish_before_release=True,
+            quality_policy="all", track_coastal_target=True, fast_red_release=True, scaled_cancel_pull=True,
+        )
+        self.assertTrue(isinstance(plan_fresh, cv_mod._ReleaseCancelled) and plan_fresh.on_red)
+
+        # 5. Round 24 R1 + F1: duplicate red frames during down & lateral cancel pulls never shortcut on_red=True,
+        # while down pull scales past 240 into chunked moves and accepts fresh red on subsequent frame.
+        down_dup_moves: list[tuple[int, int]] = []
+        plan_down_dup = cv_mod._execute_cancel_pull(
+            cv_mod._ExitNeedCancelPull("duration_reached", abort_triggered=True, target=tk),
+            runtime=SimpleNamespace(stopped=False, controller=object(), capture=lambda: f0, sleep=lambda _s: None, log=lambda *_a, **_kw: None),  # type: ignore[arg-type]
+            servo=sv_hi, evidence=cv_mod._AimEvidence(last_frame=f0, last_ret=red), detect_reticle=lambda *_a: red,
+            move_fn=lambda _c, dx, dy, **_kw: down_dup_moves.append((dx, dy)),
+            ocean_side="right", cancel_direction="down", verify_fish_before_release=True,
+            quality_policy="all", track_coastal_target=True, fast_red_release=False, scaled_cancel_pull=True,
+        )
+        self.assertTrue(isinstance(plan_down_dup, cv_mod._ReleaseCancelled) and not plan_down_dup.on_red and len(down_dup_moves) > 5)
+
+        down_seq, down_ok_moves = iter([f0, f1]), []
+        plan_down_ok = cv_mod._execute_cancel_pull(
+            cv_mod._ExitNeedCancelPull("timeout", abort_triggered=False, target=tk),
+            runtime=SimpleNamespace(stopped=False, controller=object(), capture=lambda: next(down_seq, f1), sleep=lambda _s: None, log=lambda *_a, **_kw: None),  # type: ignore[arg-type]
+            servo=sv_hi, evidence=cv_mod._AimEvidence(last_frame=f0, last_ret=red), detect_reticle=lambda *_a: red,
+            move_fn=lambda _c, dx, dy, **_kw: down_ok_moves.append((dx, dy)),
+            ocean_side="right", cancel_direction="down", verify_fish_before_release=True,
+            quality_policy="all", track_coastal_target=True, fast_red_release=False, scaled_cancel_pull=True,
+        )
+        self.assertTrue(isinstance(plan_down_ok, cv_mod._ReleaseCancelled) and plan_down_ok.on_red and len(down_ok_moves) > 4)
+
+        lat_dup_moves: list[tuple[int, int]] = []
+        plan_lat_dup = cv_mod._execute_cancel_pull(
+            cv_mod._ExitNeedCancelPull("duration_reached", abort_triggered=True, target=tk),
+            runtime=SimpleNamespace(stopped=False, controller=object(), capture=lambda: f0, sleep=lambda _s: None, log=lambda *_a, **_kw: None),  # type: ignore[arg-type]
+            servo=sv_hi, evidence=cv_mod._AimEvidence(last_frame=f0, last_ret=red), detect_reticle=lambda *_a: red,
+            move_fn=lambda _c, dx, dy, **_kw: lat_dup_moves.append((dx, dy)),
+            ocean_side="right", cancel_direction="left", verify_fish_before_release=True,
+            quality_policy="all", track_coastal_target=True, fast_red_release=False, scaled_cancel_pull=True,
+        )
+        self.assertTrue(isinstance(plan_lat_dup, cv_mod._ReleaseCancelled) and not plan_lat_dup.on_red and len(lat_dup_moves) > 0)
+
+        # 6. Round 24 R2: after _confirm_verified_hit returns a recheck red on f2, steering snapshots f2 (not f1)
+        # so a duplicate f2 red on immediate abort/timeout cannot bypass cancel pull as a "fresh" red frame.
+        f3 = np.full((720, 1280, 3), 75, dtype=np.uint8)
+        r2_caps = iter([f1, f2, f2, f2])
+        r2_moves: list[tuple[int, int]] = []
+        r2_rt = SimpleNamespace(
+            stopped=False, controller=object(), capture_vertical_scale=1.0, frame_viewport=None,
+            capture=lambda: next(r2_caps, f3), sleep=lambda _s: None,
+            log=lambda *_a, **_kw: None, find_text=lambda *_a, **_kw: None,
+        )
+        seen_cancel_plans: list[cv_mod._ReleaseCancelled] = []
+        orig_settle_cancel = cv_mod._settle_cancelled_release
+
+        def _spy_settle_cancel(*a, **kw):
+            seen_cancel_plans.append(a[0])
+            return orig_settle_cancel(*a, **kw)
+
+        with (
+            patch("maapetit.agent.navigation.controller.relative_camera", side_effect=lambda _c, dx, dy, **_kw: r2_moves.append((dx, dy)) or True),
+            patch.object(fv_mod, "set_left_hold", return_value=True),
+            patch.object(cv_mod, "_settle_cancelled_release", side_effect=_spy_settle_cancel),
+        ):
+            r2_out = cv_mod.aim_and_cast_reticle(
+                r2_rt, SimpleNamespace(release=lambda: None, check=lambda: None),  # type: ignore[arg-type]
+                SimpleNamespace(detect_cast_reticle=lambda img, *_a, **_kw: hit if img is f1 else (red if img is f2 else miss_far)),  # type: ignore[arg-type]
+                SimpleNamespace(tool_tab_ready=False, rod_action_ready=False, click_ready=False, is_bite_prompt_visible=lambda _f: False),  # type: ignore[arg-type]
+                mode="strict", ocean_side="right", initial_target=target, direct_first_move=True,
+                verify_fish_before_release=True, initial_frame=f0, timeout_s=4.0,
+                fish_detector=lambda _f: [target],
+                abort_check=lambda _f, _r: "duration_reached" if len(r2_moves) >= 1 else None,
+            )
+        self.assertEqual(r2_out.status, "cancelled")
+        self.assertEqual(len(seen_cancel_plans), 1)
+        self.assertFalse(seen_cancel_plans[0].on_red)
+        self.assertGreater(len(r2_moves), 2)
+
+        # 7. Round 2 deep optimizations:
+        # (a) flick tiered center-nudge thresholds (23/25px) vs default (17/18px);
+        self.assertIsNone(cv_mod._plan_verified_center_nudge(22.0, 0.0, tracked=None, center_nudges_done=0, predictive_lead=False, first_min_offset=23.0, second_min_offset=25.0)[0])
+        self.assertIsNotNone(cv_mod._plan_verified_center_nudge(24.0, 0.0, tracked=None, center_nudges_done=0, predictive_lead=False, first_min_offset=23.0, second_min_offset=25.0)[0])
+        self.assertIsNone(cv_mod._plan_verified_center_nudge(24.0, 0.0, tracked=None, center_nudges_done=1, predictive_lead=False, first_min_offset=23.0, second_min_offset=25.0)[0])
+        self.assertIsNotNone(cv_mod._plan_verified_center_nudge(26.0, 0.0, tracked=None, center_nudges_done=1, predictive_lead=False, first_min_offset=23.0, second_min_offset=25.0)[0])
+        self.assertIsNotNone(cv_mod._plan_verified_center_nudge(18.0, 0.0, tracked=None, center_nudges_done=1, predictive_lead=False)[0])
+
+        # (b) flick micro-probe early exit when pre-hold target was never reacquired for >=3 scans;
+        stale_t = replace(cv_mod._TrackedFish.from_initial(target, 0.0), first_snap_miss_streak=3)
+        early_probe = cv_mod._compute_steering_step(
+            cv_mod._MicroProbing(target=stale_t, anchor=(640.0, 340.0), scale=1.0, step=1),
+            miss_far, servo, predictive_lead=False, evidence=cv_mod._AimEvidence(last_frame=f0), runtime=rt_n,  # type: ignore[arg-type]
+        )
+        self.assertTrue(isinstance(early_probe, cv_mod._ExitNeedCancelPull) and early_probe.reason == "on_target_miss")
+
+        # (c) unseen-shadow release log includes cov/tr/复核2次 diagnostic tag;
+        unseen_logs: list[str] = []
+        ru_log = cv_mod._confirm_verified_hit(
+            ret=replace(hit, transitions=2), phase=cv_mod._ApproachTarget(target=tk), now_t=0.0,
+            aim_deadline=4.5, center_nudges_done=0, quality_policy="all",
+            runtime=SimpleNamespace(stopped=False, capture=lambda: f1, sleep=lambda _s: None, log=lambda m, **_kw: unseen_logs.append(m)),  # type: ignore[arg-type]
+            servo=servo, evidence=cv_mod._AimEvidence(last_frame=f0), detect_reticle=lambda *_a: replace(hit, transitions=2),
+            scan_fish=lambda *_a: [], abort_check=None, move_fn=lambda *_a, **_kw: True, monotonic_fn=lambda: 0.0,
+        )
+        self.assertIsInstance(ru_log, cv_mod._ExitHitLocked)
+        self.assertTrue(any("cov=0.97, tr=2, 复核2次=False" in m for m in unseen_logs))
+
+        # (d) aim-loop stamina OCR gating (flick_enhanced only):
+        #     - 0 OCRs after reticle_ever_seen or healthy food HUD with toast_ready=True;
+        #     - fallback OCR when toast_ready=False so low-stamina toasts are never missed;
+        #     - immediate OCR on hunger_zero / late low_stamina_toast;
+        #     - non-flick (adaptive_flick / center_recheck) preserves original streak==2 OCR behavior!
+        for case_name, direct_flag, amode_flag, det_seq, fv_hud, ocr_hit, exp_status, exp_ocr in (
+            ("mid_aim_miss", True, None, [miss_far, None, None, None, None, None, None, None], None, True, "cancelled", 0),
+            ("healthy_hud_toast_ready", True, None, [None, None, None, None, None, None, None, None], SimpleNamespace(ready=True, toast_ready=True, inspect=lambda _f: SimpleNamespace(hud_visible=True, hunger_zero=False, low_stamina_toast=False)), True, "cancelled", 0),
+            ("healthy_hud_no_toast_tpl", True, None, [None, None, None, None], SimpleNamespace(ready=True, toast_ready=False, inspect=lambda _f: SimpleNamespace(hud_visible=True, hunger_zero=False, low_stamina_toast=False)), True, "stamina", 1),
+            ("fv_not_ready_toast_ready", True, None, [None, None, None, None], SimpleNamespace(ready=False, toast_ready=True, inspect=lambda _f: SimpleNamespace(hud_visible=True, hunger_zero=False, low_stamina_toast=False)), True, "stamina", 1),
+            ("english_toast_pill_override", True, None, [None, None, None], SimpleNamespace(ready=True, toast_ready=True, has_center_toast_pill=lambda _f: True, inspect=lambda _f: SimpleNamespace(hud_visible=True, hunger_zero=False, low_stamina_toast=False)), True, "stamina", 1),
+            ("hunger_zero", True, None, [None, None, None], SimpleNamespace(ready=True, toast_ready=True, inspect=lambda _f: SimpleNamespace(hud_visible=True, hunger_zero=True, low_stamina_toast=False)), True, "stamina", 1),
+            ("late_toast", True, None, [None, None, None], SimpleNamespace(ready=True, toast_ready=True, inspect=lambda _f, c=[0]: (c.__setitem__(0, c[0] + 1), SimpleNamespace(hud_visible=True, hunger_zero=False, low_stamina_toast=c[0] >= 2))[1]), True, "stamina", 1),
+            ("non_flick_center_recheck", False, None, [miss_far, None, None], SimpleNamespace(ready=True, toast_ready=True, inspect=lambda _f: SimpleNamespace(hud_visible=True, hunger_zero=False, low_stamina_toast=False)), True, "stamina", 1),
+            ("non_flick_adaptive_pond", True, "pond", [None, None], SimpleNamespace(ready=True, toast_ready=True, inspect=lambda _f: SimpleNamespace(hud_visible=True, hunger_zero=False, low_stamina_toast=False)), True, "stamina", 1),
+        ):
+            ocr_cnt = [0]
+            it_d = iter(det_seq)
+            rt_st = SimpleNamespace(
+                stopped=False, controller=object(), capture_vertical_scale=1.0, frame_viewport=None,
+                capture=lambda: f1, sleep=lambda _s: None, log=lambda *_a, **_kw: None,
+                find_text=lambda *_a, **_kw: (ocr_cnt.__setitem__(0, ocr_cnt[0] + 1), object() if ocr_hit else None)[1],
+            )
+            with (
+                patch("maapetit.agent.navigation.controller.relative_camera", return_value=True),
+                patch.object(fv_mod, "set_left_hold", return_value=True),
+            ):
+                res_st = cv_mod.aim_and_cast_reticle(
+                    rt_st, SimpleNamespace(release=lambda: None, check=lambda: None),  # type: ignore[arg-type]
+                    SimpleNamespace(detect_cast_reticle=lambda *_a, **_kw: next(it_d, None)),  # type: ignore[arg-type]
+                    SimpleNamespace(tool_tab_ready=False, rod_action_ready=False, click_ready=False, is_bite_prompt_visible=lambda _f: False),  # type: ignore[arg-type]
+                    mode="strict", ocean_side="right", initial_target=target, direct_first_move=direct_flag,
+                    adaptive_mode=amode_flag, verify_fish_before_release=False, initial_frame=f0, timeout_s=4.0, food_vision=fv_hud,
+                )
+            self.assertEqual((case_name, res_st.status, ocr_cnt[0]), (case_name, exp_status, exp_ocr))
+
+        # (e) Intentional 41-52px center nudge reused on the next fresh frame measures drift against
+        #     expected_landing_xy (not pre-nudge xy), so an occluded shadow still passes stable_lock,
+        #     while genuine >40px overshoot beyond expected_landing_xy is still rejected.
+        nudge_target = cv_mod.FishShadow(700.0, 340.0, 420, 75.0, (680, 325, 40, 30), 80.0, False, "ai_fish")
+        nudge_hit_pre = cv_mod.CastReticle("hit", 640, 340, 0.95, 0.97, 1, 200)
+        nudge_hit_post = cv_mod.CastReticle("hit", 690, 340, 0.95, 0.97, 1, 200)
+        nudge_hit_over = cv_mod.CastReticle("hit", 745, 340, 0.95, 0.97, 1, 200)
+        nudge_res = cv_mod._confirm_verified_hit(
+            ret=nudge_hit_pre, phase=cv_mod._ApproachTarget(target=cv_mod._TrackedFish.from_initial(nudge_target, 0.0)),
+            now_t=0.0, aim_deadline=4.5, center_nudges_done=0, quality_policy="all",
+            runtime=SimpleNamespace(stopped=False, controller=object(), capture=lambda: f1, sleep=lambda _s: None, log=lambda *_a, **_kw: None),  # type: ignore[arg-type]
+            servo=servo, evidence=cv_mod._AimEvidence(last_frame=f0), detect_reticle=lambda *_a: nudge_hit_pre,
+            scan_fish=lambda *_a: [nudge_target], abort_check=None, move_fn=lambda *_a, **_kw: True, monotonic_fn=lambda: 0.0,
+        )
+        self.assertIsInstance(nudge_res, cv_mod._RecheckContinue)
+        assert isinstance(nudge_res, cv_mod._RecheckContinue)
+        self.assertTrue(nudge_res.center_nudge_used)
+        self.assertIsNotNone(nudge_res.expected_landing_xy)
+        assert nudge_res.expected_landing_xy is not None
+        self.assertEqual(nudge_res.expected_landing_xy, (688, 340))
+
+        # Fresh post-nudge frame landing at (690, 340) (+50px from pre-nudge, 1px from expected) with occluded fish casts!
+        post_ok = cv_mod._confirm_verified_hit(
+            ret=nudge_hit_post, phase=nudge_res.phase, now_t=0.1, aim_deadline=4.5, center_nudges_done=1,
+            quality_policy="all", runtime=rt_n, servo=servo, evidence=cv_mod._AimEvidence(last_frame=f1),  # type: ignore[arg-type]
+            detect_reticle=lambda *_a: self.fail("should reuse post-nudge frame"),
+            scan_fish=lambda *_a: [], abort_check=None, move_fn=lambda *_a, **_kw: True, monotonic_fn=lambda: 0.1,
+            reuse_frame=f2, reuse_anchor_xy=nudge_res.expected_landing_xy,
+        )
+        self.assertIsInstance(post_ok, cv_mod._ExitHitLocked)
+        # Genuine >40px overshoot beyond expected_landing_xy (745 vs 691 = 54px) is still rejected!
+        post_bad = cv_mod._confirm_verified_hit(
+            ret=nudge_hit_over, phase=nudge_res.phase, now_t=0.1, aim_deadline=4.5, center_nudges_done=1,
+            quality_policy="all", runtime=rt_n, servo=servo, evidence=cv_mod._AimEvidence(last_frame=f1),  # type: ignore[arg-type]
+            detect_reticle=lambda *_a: self.fail("should reuse post-nudge frame"),
+            scan_fish=lambda *_a: [], abort_check=None, move_fn=lambda *_a, **_kw: True, monotonic_fn=lambda: 0.1,
+            reuse_frame=f2, reuse_anchor_xy=nudge_res.expected_landing_xy,
+        )
+        self.assertIsInstance(post_bad, cv_mod._RecheckContinue)
+
+        # End-to-end inside aim_and_cast_reticle: 50px intentional nudge lands at (690, 340) with occluded shadow -> casts!
+        e2e_caps = iter([f1, f1, f2])
+        e2e_rt = SimpleNamespace(
+            stopped=False, controller=object(), capture_vertical_scale=1.0, frame_viewport=None,
+            capture=lambda: next(e2e_caps, f2), sleep=lambda _s: None,
+            log=lambda *_a, **_kw: None, find_text=lambda *_a, **_kw: None,
+        )
+        with (
+            patch("maapetit.agent.navigation.controller.relative_camera", return_value=True),
+            patch.object(fv_mod, "set_left_hold", return_value=True),
+        ):
+            e2e_res = cv_mod.aim_and_cast_reticle(
+                e2e_rt, SimpleNamespace(release=lambda: None, check=lambda: None),  # type: ignore[arg-type]
+                SimpleNamespace(detect_cast_reticle=lambda img, *_a, **_kw: nudge_hit_pre if img is f1 else nudge_hit_post),  # type: ignore[arg-type]
+                SimpleNamespace(tool_tab_ready=False, rod_action_ready=False, click_ready=False, is_bite_prompt_visible=lambda _f: False),  # type: ignore[arg-type]
+                mode="strict", ocean_side="right", initial_target=nudge_target, direct_first_move=True,
+                verify_fish_before_release=True, initial_frame=f0, timeout_s=4.0,
+                fish_detector=lambda img: [nudge_target] if img is f1 else [],
+            )
+        self.assertEqual((e2e_res.status, e2e_res.drop_xy), ("hit_cast", (690, 340)))
 
 
 if __name__ == "__main__":

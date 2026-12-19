@@ -58,6 +58,7 @@ import { listen } from '@tauri-apps/api/event';
 import { taskStartService } from '@/services/taskStartService';
 import { sendQqStats, type QqStatsKind } from '@/utils/qqStatsReport';
 import { useShallow } from 'zustand/react/shallow';
+import { useUiScaleStore } from '@/stores/uiScaleStore';
 import { bindGlobalHotkeys, isGlobalHotkeyActive } from '@/services/globalHotkeys';
 import { logClientDiagnosticContext, loggers } from '@/utils/logger';
 import { collectRuntimeDiagnosticContext } from '@/utils/diagnosticContext';
@@ -1656,6 +1657,13 @@ function App() {
             id: 'dialogue-hotkey-toggle',
           },
         );
+        return;
+      }
+
+      // 保留用户已有的任务快捷键优先级，不接管浏览器缩放。
+      if (combo === 'Ctrl+0' && isTauri() && !e.defaultPrevented && !isGlobalHotkeyActive(combo)) {
+        e.preventDefault();
+        void useUiScaleStore.getState().apply(100);
         return;
       }
 

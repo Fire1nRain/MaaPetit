@@ -138,7 +138,7 @@ fn parse_agent_event_line(line: &str) -> Result<Option<AgentEventPayload>, Strin
     if raw.kind != "fishing.radiant_catch" {
         return Err(format!("unsupported client event kind: {}", raw.kind));
     }
-    if raw.data.mode != "coastal" {
+    if !matches!(raw.data.mode.as_str(), "coastal" | "inland_lake") {
         return Err(format!("unsupported radiant-catch mode: {}", raw.data.mode));
     }
     if raw.event_id.is_empty()
@@ -675,6 +675,7 @@ fn classify_runtime_probe(
 
 /// Owned inputs moved together to the blocking agent launcher.
 struct AgentLaunch {
+    tree_counts: tokio::sync::watch::Sender<Option<crate::tree_count::Snapshot>>,
     timeouts: tokio::sync::watch::Sender<Option<crate::NoCatch>>,
     events: Arc<EventBus>,
     agent: AgentConfig,
@@ -694,6 +695,7 @@ async fn start_single_agent(
     launch: AgentLaunch,
 ) -> Result<Agent, String> {
     let AgentLaunch {
+        tree_counts,
         timeouts,
         events,
         agent,
@@ -884,7 +886,9 @@ async fn start_single_agent(
                         Ok(_) => {
                             let line = String::from_utf8_lossy(&buffer);
                             let clean_line = line.trim_end();
-                            if crate::no_catch::consume(clean_line, &timeouts) {
+                            if crate::tree_count::consume(clean_line, &tree_counts)
+                                || crate::no_catch::consume(clean_line, &timeouts)
+                            {
                                 continue;
                             }
                             if let Ok(mut guard) = lf.lock() {
@@ -1041,6 +1045,7 @@ async fn start_single_agent(
 }
 
 pub(super) struct Jobs {
+    pub(super) tree_counts: tokio::sync::watch::Receiver<Option<crate::tree_count::Snapshot>>,
     pub(super) submitted: crate::SubmittedJobs,
     pub(super) timeouts: tokio::sync::watch::Receiver<Option<crate::NoCatch>>,
     #[cfg(windows)]
@@ -1200,6 +1205,7 @@ pub(super) async fn start_tasks(
     // Keep the new agents local until all handshakes have succeeded. On any early
     // return the instance lock is released before the clients and processes drop.
     let configs = agent_configs.unwrap_or_default();
+    let (tree_tx, tree_counts) = tokio::sync::watch::channel(None);
     let (timeout_tx, timeouts) = tokio::sync::watch::channel(None);
     let mut agents = Vec::with_capacity(configs.len());
     let pi_envs = Arc::new(pi_envs.unwrap_or_default());
@@ -1208,6 +1214,7 @@ pub(super) async fn start_tasks(
             return Err("MXU_PRE_ACTION_CANCELLED".into());
         }
         let started = start_single_agent(AgentLaunch {
+            tree_counts: tree_tx.clone(),
             timeouts: timeout_tx.clone(),
             events: Arc::clone(&events),
             agent,
@@ -1326,6 +1333,7 @@ pub(super) async fn start_tasks(
     );
 
     Ok(Jobs {
+        tree_counts,
         submitted,
         timeouts,
         #[cfg(windows)]
@@ -1466,6 +1474,20 @@ mod agent_runtime_tests {
     }
 
     #[test]
+    fn parses_inland_lake_radiant_catch_event() {
+        let line = concat!(
+            "__MAAPETIT_EVENT_V1__",
+            r#"{"v":1,"event_id":"1d8ee7b79ce34f92bbf2281c64ec93ab","kind":"fishing.radiant_catch","occurred_at":"2026-12-12T16:08:01.284+08:00","data":{"mode":"inland_lake","fish_name":"鲤鱼","cast_index":4}}"#
+        );
+        let event = parse_agent_event_line(line)
+            .expect("parse client event")
+            .expect("recognized client event");
+        assert_eq!(event.data.mode, "inland_lake");
+        assert_eq!(event.data.fish_name.as_deref(), Some("鲤鱼"));
+        assert_eq!(event.data.cast_index, Some(4));
+    }
+
+    #[test]
     fn ignores_plain_output_and_rejects_malformed_client_events() {
         assert!(parse_agent_event_line("normal agent output")
             .expect("plain output")
@@ -1479,6 +1501,11 @@ mod agent_runtime_tests {
         assert!(parse_agent_event_line(concat!(
             "__MAAPETIT_EVENT_V1__",
             r#"{"v":1,"event_id":"bad id","kind":"fishing.radiant_catch","occurred_at":"now","data":{"mode":"coastal","fish_name":null,"cast_index":null}}"#
+        ))
+        .is_err());
+        assert!(parse_agent_event_line(concat!(
+            "__MAAPETIT_EVENT_V1__",
+            r#"{"v":1,"event_id":"1d8ee7b79ce34f92bbf2281c64ec93ab","kind":"fishing.radiant_catch","occurred_at":"now","data":{"mode":"spot","fish_name":null,"cast_index":null}}"#
         ))
         .is_err());
     }

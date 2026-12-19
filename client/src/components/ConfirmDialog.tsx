@@ -54,6 +54,10 @@ export function ConfirmDialog({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Enter' || !isTopModal()) return;
+      if (e.repeat || panelRef.current?.dataset?.mpEntering) {
+        e.preventDefault();
+        return;
+      }
 
       const active = document.activeElement as HTMLElement | null;
       const tag = active?.tagName;
@@ -99,6 +103,7 @@ export function ConfirmDialog({
         <div
           ref={panelRef}
           role="dialog"
+          data-mp-expand=""
           aria-modal="true"
           aria-label={title}
           style={{ '--mp-dialog-width': '400px' } as React.CSSProperties}

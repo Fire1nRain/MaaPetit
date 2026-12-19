@@ -72,6 +72,9 @@ class TimeBudget:
     def count(self, name: str) -> int:
         return self._counts.get(name, 0)
 
+    def increment_count(self, name: str, delta: int = 1) -> None:
+        self._counts[name] = self._counts.get(name, 0) + int(delta)
+
     def percentile(self, name: str, pct: float) -> float:
         samples = sorted(self._samples.get(name, ()))
         if not samples:
@@ -153,6 +156,13 @@ def timed(name: str) -> Generator[None]:
         yield
     finally:
         budget.exit(name)
+
+
+def count_event(name: str, delta: int = 1) -> None:
+    """Increment an event counter on the active time budget, if any."""
+    budget = _BUDGET.get()
+    if budget is not None:
+        budget.increment_count(name, delta)
 
 
 def timed_fn(name: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:

@@ -2,6 +2,16 @@
 
 **Auto Pickup** is on by default for the white-line route (including sideways walking), the low-angle backward route and the blind route. Turn it off to skip individual pickups, then use Planet Construction to collect the drops in bulk. Map selection always picks up wood and verifies receipts, so this switch is hidden on that route.
 
+## Interval notifications
+
+Enable external notifications and configure a channel. Turn on interval notifications in the advanced options of each task. The switch is off by default. The default interval is 30 minutes. Enter a whole number from 1 to 9999. Invalid values pause the timer. In notification settings, use **Open task** beside the numbered task to distinguish identical names.
+
+An unchecked task started manually still sends progress updates. Changing queue checkboxes during a run does not interrupt or reset the timer.
+
+White line, low-angle backward white line, blind chopping and map selection all start timing once the task is running and notifications are enabled. Changing the interval, switching tasks or re-enabling notifications restarts the timer. After sleep, at most one overdue update is sent.
+
+Progress shows elapsed time on this timer and the current task total. White-line routes count completed chopping points. Map selection counts trees with confirmed wood collection this run. Blind chopping only counts points where the action sequence ran. Turning off Auto Pickup does not affect point counts. Changing the interval keeps the task total. The count is omitted until available. Waiting counts, so the timer cannot measure productive work or wood collected. Fishing statistics are independent. Progress stops when the task ends. The usual run summary follows the completion settings.
+
 ## Map selection (experimental)
 
 Use this route for mature trees at uneven intervals on level ground without guide tiles. The task visits only the trees you select. Existing white-line and blind routes retain their settings.
@@ -214,7 +224,7 @@ The white line and the sand tiles change color with the game's light: more orang
 | Logs are not all picked up | Place shrubs or dig a water channel on the three tiles behind the tree, see [Shrubs Behind Trees](#shrubs-behind-trees). |
 | Trees are missed in the evening or at night | Check that **In-game Daylight** matches the Weather Clock setting in the game; see [Setting the Daylight Hours](#setting-the-daylight-hours). |
 | The character leaves before the tree falls, or keeps swinging after it is down | Raise or lower **Swing Hold Time**. |
-| Missed chops, wrong turns and similar problems | Turn on **Developer Mode** under **Settings → Debug** and run again (each step's view is saved), then pack the logs with **Settings → Debug → Export Logs** and send them in. |
+| Missed chops, wrong turns and similar problems | Turn on **Developer Mode** under **Settings → Developer Tools** and run again (each step's view is saved), then pack the logs with **Settings → Data & Privacy → Export Logs** and send them in. |
 
 ## Pre-Flight Checklist
 

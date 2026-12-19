@@ -345,19 +345,47 @@ def confirm_cast_entered(
     *,
     initial_frame: Frame | None = None,
     timeout_s: float = 2.2,
-    poll_s: float = 0.12,
+    poll_s: float = 0.05,
+    food_vision: FoodVisionProtocol | None = None,
 ) -> CastConfirmOutcome:
     """Confirm that a cast entered the fishing state (bottom-right Tab disappears)."""
-    check_frame = initial_frame if initial_frame is not None else runtime.capture()
     if runtime.stopped:
         return CastConfirmStopped()
     if not vision.tool_tab_ready:
+        check_frame = initial_frame if initial_frame is not None else runtime.capture()
+        if runtime.stopped:
+            return CastConfirmStopped()
         return CastConfirmed(frame=check_frame)
     cast_confirm_deadline = task_time.monotonic() + timeout_s
     while task_time.monotonic() < cast_confirm_deadline and not runtime.stopped:
         runtime.sleep(poll_s)
         check_frame = runtime.capture()
+        if runtime.stopped:
+            return CastConfirmStopped()
         if not vision.is_tool_visible(check_frame):
+            skip_stamina_ocr = False
+            fv_ready = food_vision is not None and bool(getattr(food_vision, "ready", False))
+            fv_toast_ready = food_vision is not None and bool(getattr(food_vision, "toast_ready", False))
+            if fv_ready and fv_toast_ready:
+                assert food_vision is not None
+                st = food_vision.inspect(check_frame)
+                toast_pill_fn = getattr(food_vision, "has_center_toast_pill", None)
+                has_toast_pill = bool(toast_pill_fn(check_frame)) if callable(toast_pill_fn) else False
+                stamina_alert = (
+                    bool(st.hunger_zero)
+                    or bool(getattr(st, "low_stamina_toast", False))
+                    or has_toast_pill
+                )
+                if not stamina_alert and (
+                    st.hud_visible
+                    or (
+                        getattr(vision, "rod_action_ready", False)
+                        and vision.is_fishing_rod_active(check_frame)
+                    )
+                ):
+                    skip_stamina_ocr = True
+            if skip_stamina_ocr:
+                return CastConfirmed(frame=check_frame)
             has_stamina_toast = (
                 runtime.find_text(
                     NO_STAMINA_KEYWORDS, roi=CENTER_TOAST_ROI, frame=check_frame, ignore_case=True
@@ -878,7 +906,7 @@ def finish_cast_and_reel(
 ) -> CastReelOutcome:
     """Confirm cast, wait for bite, reel in with red-line guard, and settle catch dialogue/OCR."""
     with timed("cast"):
-        confirm = confirm_cast_entered(runtime, vision)
+        confirm = confirm_cast_entered(runtime, vision, food_vision=food_vision)
     if isinstance(confirm, CastConfirmStopped):
         return CastStopped()
     if isinstance(confirm, CastConfirmStamina):
@@ -915,7 +943,8 @@ def finish_cast_and_reel(
         return CastMiss(cause="bite_cancelled")
     if isinstance(bite_res, BiteDurationReached):
         if not bite_res.cast_cancelled:
-            _fv.retract_cast_and_wait(runtime, adapter, vision)
+            with timed("retract"):
+                _fv.retract_cast_and_wait(runtime, adapter, vision)
         return CastDurationReached()
     if isinstance(bite_res, BiteNoKnock):
         runtime.log(
@@ -923,7 +952,9 @@ def finish_cast_and_reel(
             detail=True,
         )
         idle_frame: Frame | None = None
-        if _fv.retract_cast_and_wait(runtime, adapter, vision) and not runtime.stopped:
+        with timed("retract"):
+            retracted_ok = _fv.retract_cast_and_wait(runtime, adapter, vision)
+        if retracted_ok and not runtime.stopped:
             captured = runtime.capture()
             if _fv.is_idle_hud(vision, captured):
                 idle_frame = captured
@@ -938,7 +969,9 @@ def finish_cast_and_reel(
             detail=True,
         )
         idle_frame: Frame | None = None
-        if _fv.retract_cast_and_wait(runtime, adapter, vision) and not runtime.stopped:
+        with timed("retract"):
+            retracted_ok = _fv.retract_cast_and_wait(runtime, adapter, vision)
+        if retracted_ok and not runtime.stopped:
             captured = runtime.capture()
             if _fv.is_idle_hud(vision, captured):
                 idle_frame = captured
