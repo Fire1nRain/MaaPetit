@@ -35,7 +35,6 @@ from maapetit.agent.fishing_vision import (
     CATCH_TOAST_UPPER_BADGE_CY,
     DIALOGUE_CATCH_MIN_OCR_SCORE,
     DIALOGUE_TEXT_ROI,
-    _ocr_with_anchor,
     classify_catch_toast_rarity,
     filter_catch_ocr_hits,
     has_friend_subline_in_toast_slot,
@@ -45,7 +44,7 @@ from maapetit.agent.fishing_vision import (
     score_catch_toast_frame,
 )
 from maapetit.agent.fish_rarity import normalize_english_ocr_text
-from maapetit.agent.game_view import hud_roi, panel_roi, scale_bottom_anchored_roi
+from maapetit.agent.game_view import hud_roi, ocr_roi, panel_roi, scale_bottom_anchored_roi
 from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.zh_text import to_simplified
 
@@ -485,8 +484,12 @@ class ResidentHarvestWatcher:
         )
         bottom_rarity = bottom_rarity_raw if bottom_rarity_raw in ("gold", "purple", "normal") else None
         upper_rarity = upper_rarity_raw if upper_rarity_raw in ("gold", "purple", "normal") else None
-        bottom_is_friend = is_friend_catch_toast(frame, center_y=_BOTTOM_TOAST_BADGE_CY)
-        upper_is_friend = is_friend_catch_toast(frame, center_y=_UPPER_TOAST_BADGE_CY)
+        bottom_is_friend = is_friend_catch_toast(
+            frame, center_y=_BOTTOM_TOAST_BADGE_CY, horizontal_scale=h_scale,
+        )
+        upper_is_friend = is_friend_catch_toast(
+            frame, center_y=_UPPER_TOAST_BADGE_CY, horizontal_scale=h_scale,
+        )
 
         text_mask = _compute_toast_text_mask(frame, horizontal_scale=h_scale)
         cur_toast_sig: _ToastSignature | None = (
@@ -499,7 +502,7 @@ class ResidentHarvestWatcher:
         self._last_toast_sig = cur_toast_sig
 
         stack_roi = hud_roi(CATCH_TOAST_STACK_ROI, h_scale)
-        hits = _ocr_with_anchor(runtime.ocr, roi=CATCH_TOAST_STACK_ROI, frame=frame, anchor="hud")
+        hits = ocr_roi(runtime.ocr, roi=CATCH_TOAST_STACK_ROI, frame=frame, anchor="hud")
         observations, bottom_raw, bottom_obs = extract_creature_toast_rows(
             hits,
             roi=stack_roi,
@@ -596,7 +599,7 @@ class ResidentHarvestWatcher:
         else:
             roi = ref_roi
             anchor = "auto"
-        hits = _ocr_with_anchor(runtime.ocr, roi=roi, frame=frame, anchor=anchor)
+        hits = ocr_roi(runtime.ocr, roi=roi, frame=frame, anchor=anchor)
         texts = filter_catch_ocr_hits(
             hits,
             roi=roi,

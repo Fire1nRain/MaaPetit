@@ -418,14 +418,6 @@ def find_nearest_map_coast_bearing(
     }
 
 
-def _clamp_horizontal_scale(value: Any) -> float:
-    try:
-        hs = float(value)
-    except (TypeError, ValueError):
-        return 1.0
-    return min(1.0, max(0.4, hs))
-
-
 def _hs_kwargs(hs: float) -> dict[str, Any]:
     """Only forward the ultrawide kwarg when it applies (keeps 16:9 call signatures intact)."""
     return {"horizontal_scale": hs} if hs < 0.999 else {}
@@ -441,7 +433,7 @@ def make_coast_visible_checker(
 ) -> Callable[[Frame], bool]:
     """构造返海提前停步检测器：仅评估下半屏近岸带（去天蓝）且要求连续多帧命中，防抬头平视误判天空/远海。"""
     need = max(1, int(confirm_frames))
-    hs = _clamp_horizontal_scale(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     streak = 0
 
     def _check(frame: Frame) -> bool:
@@ -1010,11 +1002,10 @@ def return_to_coast_via_map(
     map_open = False
     tracking_started = False
     updated_name: str | None = player_name
-    hs = _clamp_horizontal_scale(getattr(runtime, "capture_horizontal_scale", 1.0))
     seg_call: Callable[[Frame], Frame] = (
         segment_fn
         if segment_fn is not None
-        else (lambda f: segment_open_ocean(f, **_hs_kwargs(hs)))
+        else (lambda f: segment_open_ocean(f, **_hs_kwargs(horizontal_scale_of(runtime))))
     )
 
     try:
@@ -1067,7 +1058,7 @@ def return_to_coast_via_map(
                         runtime,
                         adapter,
                         delta_deg=delta_deg,
-                        coast_visible_fn=make_coast_visible_checker(seg_call, **_hs_kwargs(hs)),
+                        coast_visible_fn=make_coast_visible_checker(seg_call, **_hs_kwargs(horizontal_scale_of(runtime))),
                         max_walk_s=min(DIRECT_WALK_MAX_S, max(1.0, float(timeout_s))),
                         px_per_deg=px_per_deg,
                     )
@@ -1106,7 +1097,7 @@ def return_to_coast_via_map(
                 target_npc=target_npc,
                 timeout_s=timeout_s,
                 ocean_fn=seg_call,
-                **_hs_kwargs(hs),
+                **_hs_kwargs(horizontal_scale_of(runtime)),
             )
 
         if not arrived or runtime.stopped:
@@ -1118,7 +1109,7 @@ def return_to_coast_via_map(
             bearing=bearing,
             delta_deg=delta_deg,
             px_per_deg=px_per_deg,
-            **_hs_kwargs(hs),
+            **_hs_kwargs(horizontal_scale_of(runtime)),
         )
         return (side, side in ("left", "right"), updated_name)
     finally:

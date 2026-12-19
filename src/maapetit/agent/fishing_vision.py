@@ -33,7 +33,15 @@ from maapetit.agent.fish_rarity import (
     normalize_fish_lookup_name,
     resolve_truncated_fish_name,
 )
-from maapetit.agent.game_view import hud_roi, panel_roi, scale_bottom_anchored_roi
+from maapetit.agent.game_view import (
+    clamp_hs,
+    desquash_frame,
+    horizontal_scale_of,
+    hud_roi,
+    ocr_roi,
+    panel_roi,
+    scale_bottom_anchored_roi,
+)
 from maapetit.agent.ui_overlays import (
     MULTIPLAYER_VITALITY_EXHAUSTED_KEYWORDS,
     NO_STAMINA_KEYWORDS,
@@ -491,44 +499,9 @@ def extract_catch_info(
     return CatchOcrResult(name=None, is_radiant=is_radiant)
 
 
-def _clamp_horizontal_scale(value: Any) -> float:
-    try:
-        scale = float(value)
-    except (TypeError, ValueError):
-        return 1.0
-    return min(1.0, max(0.4, scale))
-
-
 def runtime_horizontal_scale(runtime: object) -> float:
     """Horizontal squeeze of the runtime's current capture (1.0 on 16:9 / 16:10)."""
-    return _clamp_horizontal_scale(getattr(runtime, "capture_horizontal_scale", 1.0))
-
-
-def _desquash_for_reference(frame: Frame, horizontal_scale: float = 1.0) -> Frame:
-    """Stretch a horizontally squeezed normalized frame back to reference proportions."""
-    scale = _clamp_horizontal_scale(horizontal_scale)
-    if scale >= 0.999 or frame is None or getattr(frame, "size", 0) == 0:
-        return frame
-    height, width = frame.shape[:2]
-    return cv2.resize(
-        frame,
-        (max(1, int(round(width / scale))), height),
-        interpolation=cv2.INTER_LINEAR,
-    )
-
-
-def _ocr_with_anchor(
-    ocr_fn: Callable[..., Sequence[OCRHit]],
-    *,
-    roi: Sequence[int],
-    frame: Frame,
-    anchor: str,
-) -> Sequence[OCRHit]:
-    """Call `Runtime.ocr` with an explicit ROI anchor, tolerating legacy fake runtimes."""
-    try:
-        return ocr_fn(roi=roi, frame=frame, anchor=anchor)
-    except TypeError:
-        return ocr_fn(roi=roi, frame=frame)
+    return clamp_hs(horizontal_scale_of(runtime))
 
 
 def score_catch_toast_frame(frame: Frame, *, horizontal_scale: float = 1.0) -> float:
@@ -542,7 +515,7 @@ def score_catch_toast_frame(frame: Frame, *, horizontal_scale: float = 1.0) -> f
     """
     if frame.ndim != 3:
         return 0.0
-    frame = _desquash_for_reference(frame, horizontal_scale)
+    frame = desquash_frame(frame, horizontal_scale)
     h, w = frame.shape[:2]
     if h != 720 or w < 1280:
         return 0.0
@@ -607,7 +580,7 @@ def classify_catch_toast_rarity(
     """
     if frame.ndim != 3:
         return ("unknown", None)
-    frame = _desquash_for_reference(frame, horizontal_scale)
+    frame = desquash_frame(frame, horizontal_scale)
     h, w = frame.shape[:2]
     if h != 720 or w < 1280:
         return ("unknown", None)
@@ -669,6 +642,7 @@ def is_friend_catch_toast(
     frame: Frame,
     *,
     center_y: int = _TOAST_BADGE_CY,
+    horizontal_scale: float = 1.0,
 ) -> bool:
     """Return True when the left-side gain toast at `center_y` displays a co-op friend's name.
 
@@ -682,11 +656,13 @@ def is_friend_catch_toast(
 
     Requires BOTH the upward-shifted main white line AND the dimmer neutral sub-line sitting
     inside the dark pill so single-line self toasts and slide-up stack transitions do not false-hit.
+    On ultrawide the frame is de-squeezed first so the fixed 1280x720 reference slices stay valid.
     """
     if not isinstance(frame, np.ndarray) or frame.ndim != 3:
         return False
+    frame = desquash_frame(frame, horizontal_scale)
     h, w = frame.shape[:2]
-    if w != 1280 or h != 720:
+    if w < 1280 or h != 720:
         return False
     cy = int(center_y)
     if cy - 20 < 0 or cy + 21 > h:
@@ -807,12 +783,13 @@ def filter_non_friend_toast_hits(
     frame: Frame | None = None,
     roi: tuple[int, int, int, int] = CATCH_TOAST_STACK_ROI,
     min_score: float = CATCH_TOAST_MIN_OCR_SCORE,
+    horizontal_scale: float = 1.0,
 ) -> list[OCRHit]:
     """Drop OCR hits belonging to any toast slot attributed to a co-op friend."""
     _, ry, _, rh = roi
     y_max = ry + rh
     bottom_friend = (
-        (frame is not None and is_friend_catch_toast(frame, center_y=CATCH_TOAST_BOTTOM_BADGE_CY))
+        (frame is not None and is_friend_catch_toast(frame, center_y=CATCH_TOAST_BOTTOM_BADGE_CY, horizontal_scale=horizontal_scale))
         or has_friend_subline_in_toast_slot(
             hits,
             roi=roi,
@@ -825,7 +802,7 @@ def filter_non_friend_toast_hits(
     upper_friend = (
         ry < CATCH_TOAST_BOTTOM_ROW_MIN_Y
         and (
-            (frame is not None and is_friend_catch_toast(frame, center_y=CATCH_TOAST_UPPER_BADGE_CY))
+            (frame is not None and is_friend_catch_toast(frame, center_y=CATCH_TOAST_UPPER_BADGE_CY, horizontal_scale=horizontal_scale))
             or has_friend_subline_in_toast_slot(
                 hits,
                 roi=roi,
@@ -862,7 +839,7 @@ def inspect_catch_toast_rarity(
     best_frame: Frame | None = None
     best_score = 0.0
     for frame in toast_frames:
-        if is_friend_catch_toast(frame):
+        if is_friend_catch_toast(frame, horizontal_scale=horizontal_scale):
             continue
         sc = score_catch_toast_frame(frame, horizontal_scale=horizontal_scale)
         if sc > best_score:
@@ -961,7 +938,7 @@ def _catch_dialogue_roi(runtime: _CatchOcrRuntime) -> tuple[tuple[int, int, int,
 
 def _read_catch_dialogue(runtime: _CatchOcrRuntime, frame: Frame) -> CatchOcrResult:
     roi, anchor = _catch_dialogue_roi(runtime)
-    hits = _ocr_with_anchor(runtime.ocr, roi=roi, frame=frame, anchor=anchor)
+    hits = ocr_roi(runtime.ocr, roi=roi, frame=frame, anchor=anchor)
     texts = filter_catch_ocr_hits(
         hits,
         roi=roi,
@@ -1038,17 +1015,17 @@ def recognize_catch_info(
         return CatchOcrResult(name=best_name, is_radiant=is_radiant)
 
     for frame in toast_frames:
-        if is_friend_catch_toast(frame):
+        if is_friend_catch_toast(frame, horizontal_scale=h_scale):
             continue
         frame_rarity: str | None = None
         if score_catch_toast_frame(frame, horizontal_scale=h_scale) > 0.0:
             rarity, _ = classify_catch_toast_rarity(frame, horizontal_scale=h_scale)
             if rarity in ("gold", "purple", "normal"):
                 frame_rarity = rarity
-        t_hits = _ocr_with_anchor(runtime.ocr, roi=CATCH_TOAST_ROI, frame=frame, anchor="hud")
+        t_hits = ocr_roi(runtime.ocr, roi=CATCH_TOAST_ROI, frame=frame, anchor="hud")
         if has_friend_subline_in_toast_slot(
             t_hits,
-            roi=CATCH_TOAST_ROI,
+            roi=toast_roi,
             slot_y_min=CATCH_TOAST_BOTTOM_ROW_MIN_Y,
             slot_y_max=460,
             slot_cy=CATCH_TOAST_BOTTOM_BADGE_CY,
@@ -1071,14 +1048,15 @@ def recognize_catch_info(
     # (or co-op friend toast) shifted the host's fish toast upward.
     if toast_frames:
         stack_frame = toast_frames[0]
-        s_hits = _ocr_with_anchor(
+        s_hits = ocr_roi(
             runtime.ocr, roi=CATCH_TOAST_STACK_ROI, frame=stack_frame, anchor="hud",
         )
         filtered_s_hits = filter_non_friend_toast_hits(
             s_hits,
             frame=stack_frame,
-            roi=CATCH_TOAST_STACK_ROI,
+            roi=stack_roi,
             min_score=CATCH_TOAST_MIN_OCR_SCORE,
+            horizontal_scale=h_scale,
         )
         s_texts = filter_catch_ocr_hits(
             filtered_s_hits,
@@ -1094,11 +1072,11 @@ def recognize_catch_info(
 
     if live_fallback and best_name is None:
         live = runtime.capture()
-        if not is_friend_catch_toast(live):
-            l_hits = _ocr_with_anchor(runtime.ocr, roi=CATCH_TOAST_ROI, frame=live, anchor="hud")
+        if not is_friend_catch_toast(live, horizontal_scale=h_scale):
+            l_hits = ocr_roi(runtime.ocr, roi=CATCH_TOAST_ROI, frame=live, anchor="hud")
             if not has_friend_subline_in_toast_slot(
                 l_hits,
-                roi=CATCH_TOAST_ROI,
+                roi=toast_roi,
                 slot_y_min=CATCH_TOAST_BOTTOM_ROW_MIN_Y,
                 slot_y_max=460,
                 slot_cy=CATCH_TOAST_BOTTOM_BADGE_CY,
@@ -2579,7 +2557,7 @@ class _ReelToastBuffer:
             while self._scored and self._scored[0][0] < cutoff:
                 self._scored.popleft()
             sc = score_catch_toast_frame(img, horizontal_scale=self._horizontal_scale)
-            if sc > 0.0 and not is_friend_catch_toast(img):
+            if sc > 0.0 and not is_friend_catch_toast(img, horizontal_scale=self._horizontal_scale):
                 self._scored.append((ts, sc, img))
         if (ts - self._last_recent_at) >= 0.35:
             self._last_recent_at = ts
@@ -2685,7 +2663,7 @@ def run_reel_loop(
     dialogue_frame: Frame | None = None
     # Track candidate frames showing the left-side fish-gain toast during the landing animation
     # (~1.7–2.1s *before* idle `Tab` returns, lasting ~0.85–0.95s).
-    toast_buf = _ReelToastBuffer(reel_start, _clamp_horizontal_scale(horizontal_scale))
+    toast_buf = _ReelToastBuffer(reel_start, clamp_hs(horizontal_scale))
     _observe_toast = toast_buf.observe
 
     def _detect_red(

@@ -16,6 +16,7 @@ from maapetit.agent import fishing_vision as fv_mod
 from maapetit.agent.game_view import (
     DisplayProfile,
     GameFrameSizeError,
+    GameViewport,
     anchor_roi,
     click_hud,
     click_panel,
@@ -31,6 +32,11 @@ from maapetit.agent.jump_vision import has_jump_prompt
 from maapetit.agent.vision import anisotropic_scale, prepared_template
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _viewport_for_hs(horizontal_scale: float) -> GameViewport:
+    """Build a viewport whose residual horizontal squeeze matches the given scale."""
+    return GameViewport((round(2560 / horizontal_scale), 1440), 0, 1440)
 
 
 class TestDisplayProfiles(unittest.TestCase):
@@ -745,6 +751,7 @@ class TestUltrawideEndToEnd(unittest.TestCase):
         runtime = SimpleNamespace(
             capture_vertical_scale=1.0,
             capture_horizontal_scale=h_scale,
+            frame_viewport=_viewport_for_hs(h_scale),
             ocr=ocr,
         )
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
@@ -1000,6 +1007,7 @@ class TestCoastalPatrolUltrawide(unittest.TestCase):
                 runtime = SimpleNamespace(
                     stopped=False,
                     capture_horizontal_scale=hs,
+                    frame_viewport=_viewport_for_hs(hs),
                     capture=lambda: frame,
                     sleep=lambda _s: None,
                     log=lambda *_a, **_kw: None,
@@ -1037,6 +1045,60 @@ class TestCoastalPatrolUltrawide(unittest.TestCase):
                         self.assertAlmostEqual(float(recorded["horizontal_scale"]), self.H_SCALE, places=6)
                     else:
                         self.assertNotIn("horizontal_scale", recorded)
+
+    def test_coastal_fishing_reads_ultrawide_scale_only_after_first_capture(self) -> None:
+        """Runtime starts with no viewport; the first 21:9 capture must flip the scale for vision."""
+        from maapetit.agent.action import coastal_fishing as cf_mod
+        from maapetit.agent.game_keys import Binding
+
+        hs = self.H_SCALE
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        mask = np.zeros((720, 1280), dtype=np.uint8)
+        adapter = SimpleNamespace(
+            bindings={"forward": Binding("key", ord("W"))},
+            _down=lambda _b: None,
+            _up=lambda _b: None,
+        )
+
+        class _Runtime:
+            stopped = False
+            capture_horizontal_scale = 1.0
+            frame_viewport = None
+
+            def capture(self):
+                if self.frame_viewport is None:
+                    self.frame_viewport = _viewport_for_hs(hs)
+                    self.capture_horizontal_scale = hs
+                return frame
+
+            def sleep(self, _s: float) -> None:
+                return None
+
+            def log(self, *_a: object, **_kw: object) -> None:
+                return None
+
+        runtime = _Runtime()
+        recorded: list[dict[str, object]] = []
+
+        def _record(*_a: object, **kwargs: object) -> tuple[np.ndarray, None]:
+            recorded.append(kwargs)
+            return (mask, None)
+
+        with unittest.mock.patch.object(cf_mod, "segment_coastal_scene", side_effect=_record):
+            result = cf_mod.CoastalFishingAction._walk_guarded(
+                runtime,
+                adapter,
+                ("forward",),
+                0.05,
+                ocean_side="left",
+                stop_on_shore_lane=True,
+                min_ocean_ratio=0.0,
+                step_s=0.05,
+                tracker=cf_mod.CoastalAdaptiveTracker(),
+            )
+        self.assertEqual(result, "done")
+        self.assertTrue(recorded)
+        self.assertAlmostEqual(float(recorded[0]["horizontal_scale"]), hs, places=6)
 
     def test_coastal_pier_pose_forwards_ultrawide_scale_to_bev_extractor(self) -> None:
         from maapetit.agent import coastal_pier_pose as pp_mod
@@ -1146,6 +1208,45 @@ class TestRadiantHarvestUltrawide(unittest.TestCase):
         cv2.line(frame, (51, 405), (35, 417), (255, 255, 255), 2)
         return frame
 
+    def test_friend_toast_pixel_filter_survives_ultrawide_squeeze(self) -> None:
+        from maapetit.agent.fishing_vision import is_friend_catch_toast
+        from tests.test_harvest_stats import _make_friend_toast_frame, _make_toast_frame
+
+        friend_ref = _make_friend_toast_frame(text_variant=0, bottom_friend=True, upper_row=False)
+        self_ref = _make_toast_frame(text_variant=0, upper_row=False)
+        friend_squeezed = self._squeeze_hud_left(friend_ref)
+        self_squeezed = self._squeeze_hud_left(self_ref)
+
+        self.assertTrue(is_friend_catch_toast(friend_ref, center_y=411))
+        self.assertFalse(is_friend_catch_toast(self_squeezed, horizontal_scale=self.H_SCALE))
+        self.assertTrue(
+            is_friend_catch_toast(friend_squeezed, center_y=411, horizontal_scale=self.H_SCALE)
+        )
+
+    def test_friend_subline_check_uses_mapped_hud_roi_on_ultrawide(self) -> None:
+        from maapetit.agent.fishing_vision import (
+            CATCH_TOAST_BOTTOM_ROW_MIN_Y,
+            CATCH_TOAST_ROI,
+            CATCH_TOAST_BOTTOM_BADGE_CY,
+            has_friend_subline_in_toast_slot,
+        )
+        from maapetit.agent.game_view import hud_roi
+
+        hs = self.H_SCALE
+        mapped_roi = hud_roi(CATCH_TOAST_ROI, hs)
+        # Short friend sub-line at squeezed x=52 (centre 57) is left of the reference ROI x=64.
+        hits = [
+            SimpleNamespace(text="草莓蟹", box=(52, 394, 10, 15), score=0.96),
+            SimpleNamespace(text="AdminFriend", box=(52, 416, 10, 10), score=0.45),
+        ]
+        kwargs = dict(
+            slot_y_min=CATCH_TOAST_BOTTOM_ROW_MIN_Y,
+            slot_y_max=460,
+            slot_cy=CATCH_TOAST_BOTTOM_BADGE_CY,
+        )
+        self.assertTrue(has_friend_subline_in_toast_slot(hits, roi=mapped_roi, **kwargs))
+        self.assertFalse(has_friend_subline_in_toast_slot(hits, roi=CATCH_TOAST_ROI, **kwargs))
+
     def test_harvest_toast_radiant_and_rarity_are_detected_on_ultrawide(self) -> None:
         from maapetit.agent.harvest_vision import (
             ResidentHarvestWatcher,
@@ -1166,6 +1267,7 @@ class TestRadiantHarvestUltrawide(unittest.TestCase):
 
         class _Runtime:
             capture_vertical_scale = 1.0
+            frame_viewport = _viewport_for_hs(hs)
 
             def __init__(self) -> None:
                 self.capture_horizontal_scale = hs
@@ -1211,6 +1313,7 @@ class TestRadiantHarvestUltrawide(unittest.TestCase):
         class _Runtime:
             capture_vertical_scale = 1.0
             capture_horizontal_scale = hs
+            frame_viewport = _viewport_for_hs(hs)
 
             def __init__(self) -> None:
                 self.calls: list[tuple[tuple[int, int, int, int], str]] = []

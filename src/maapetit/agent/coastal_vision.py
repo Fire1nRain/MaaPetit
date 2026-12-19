@@ -31,6 +31,7 @@ from maapetit.agent.adaptive_flick import (
     AdaptiveProfile, AxisResponse, CastMode, SwimTrack, camera_shift, raw_size, safe_lead, scene_sample,
 )
 from maapetit.agent.img_types import Frame, MaskBool
+from maapetit.agent.game_view import clamp_hs, horizontal_scale_of
 from maapetit.agent.cast_aim_calibration import (
     CAST_AIM_GAIN_MAX,
     AimGainCache,
@@ -65,14 +66,6 @@ PLAYER_SCREEN_CENTER = (640.0, 420.0)
 CAST_AIM_GUARDED_GAIN_TOLERANCE = 0.03
 
 
-def _clamp_horizontal_scale(value: Any) -> float:
-    try:
-        scale = float(value)
-    except (TypeError, ValueError):
-        return 1.0
-    return min(1.0, max(0.4, scale))
-
-
 @overload
 def coastal_reference_frame(frame: Frame, horizontal_scale: float = 1.0) -> Frame: ...
 
@@ -95,7 +88,7 @@ def coastal_reference_frame(frame: Frame | None, horizontal_scale: float = 1.0) 
         return frame
     if getattr(frame, "ndim", 0) not in (2, 3):
         return frame
-    hs = _clamp_horizontal_scale(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     if hs >= 0.999:
         return frame
     h, w = frame.shape[:2]
@@ -4005,10 +3998,12 @@ def detect_runtime_reticle(
     frame: Frame,
     *,
     hint_xy: tuple[int, int] | None = None,
-    horizontal_scale: float = 1.0,
+    horizontal_scale: float | None = None,
 ) -> CastReticle | None:
     scale = runtime.capture_vertical_scale
-    hs = _clamp_horizontal_scale(horizontal_scale)
+    hs = clamp_hs(
+        horizontal_scale_of(runtime) if horizontal_scale is None else horizontal_scale
+    )
     if hs < 0.999:
         try:
             return coastal.detect_cast_reticle(
@@ -6725,7 +6720,7 @@ def aim_and_cast_reticle(
     missing_ret_streak = 0
     center_nudges_done = 0
 
-    hs = _clamp_horizontal_scale(horizontal_scale)
+    hs = clamp_hs(horizontal_scale)
     hs_kw: dict[str, Any] = {"horizontal_scale": hs} if hs < 0.999 else {}
 
     def _detect_reticle(img: Frame, hint: tuple[int, int] | None = None) -> CastReticle | None:
