@@ -540,24 +540,25 @@ def encyclopedia_main_target(
     `bx`/`by` are badge coordinates on the normalized frame. On 21:9 ultrawide the desk buttons
     can be anchored to the screen edges or to the centred 16:9 band, so each reference target
     is tried under all three interpretations (raw reference, `panel_x`, `hud_x`) and the
-    closest one within tolerance wins. The returned click point is in the squeezed frame.
+    closest one within tolerance wins. Only x is squeezed by `horizontal_scale`; y stays in
+    natural pixels, so distances are compared after unsqueezing x. The returned click point
+    is in the squeezed frame.
     """
     scale = min(1.0, max(0.4, float(horizontal_scale)))
-    pad = round(18 * scale)
-    max_dist = 150.0 * scale
+    pad_x = round(18 * scale)
     best: tuple[float, str, int, int] | None = None
     for name, ref_x, cy in ENCYCLOPEDIA_MAIN_TARGETS:
-        for cx in {ref_x, _panel_x(ref_x, scale), _hud_x(ref_x, scale)}:
-            if cx <= bx + pad and cy >= by - pad:
-                dist = math.hypot(bx - cx, by - cy)
-                if dist <= max_dist and (best is None or dist < best[0]):
+        for cx in dict.fromkeys((_hud_x(ref_x, scale), _panel_x(ref_x, scale), ref_x)):
+            if cx <= bx + pad_x and cy >= by - 18:
+                dist = math.hypot((bx - cx) / scale, by - cy)
+                if dist <= 150.0 and (best is None or dist < best[0]):
                     best = (dist, name, cx, cy)
     if best is not None:
         return (best[1], best[2], best[3])
     return (
         "分类",
         max(_hud_x(40, scale), bx - round(46 * scale)),
-        min(680, by + round(30 * scale)),
+        min(680, by + 30),
     )
 
 
@@ -936,11 +937,12 @@ class CollectionAssistVision:
         frame: Frame | None,
         *,
         badges: list[tuple[int, int]] | None = None,
+        horizontal_scale: float | None = None,
     ) -> bool:
         """Fast zero-OCR pre-check for claimable 万象收藏 cues (main desk, category, or group chests)."""
         if frame is None or frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
             return False
-        scale = self.horizontal_scale()
+        scale = self.horizontal_scale() if horizontal_scale is None else min(1.0, max(0.4, float(horizontal_scale)))
         all_badges = self.scan_gift_badges(frame) if badges is None else badges
         if all_badges and (
             filter_badges_in_roi(all_badges, _anchor_roi(ENCYCLOPEDIA_MAIN_BADGE_ROI, scale))

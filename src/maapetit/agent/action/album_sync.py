@@ -130,8 +130,9 @@ def header_crop(norm_frame: Frame, viewport: GameViewport | None = None) -> Fram
     """Slice the top-left HUD title bar from a normalized 1280x720 frame.
 
     Using the normalized frame with `vp.hud_roi(...)` keeps the header anchored on
-    the left screen edge on 21:9 ultrawide (where `to_uniform_ui()` crops the left
-    HUD margin away).
+    the left screen edge on 21:9 ultrawide, where `to_uniform_ui()` expands the frame
+    to its full natural width and the squeezed header sits at `hud_x()` rather than at
+    its 16:9 reference x.
     """
     vp = viewport or REFERENCE_VIEWPORT
     hx, hy, hw, hh = vp.hud_roi((10, 10, 250, 58))
@@ -624,7 +625,8 @@ class Scanner:
             vp = self.rt.viewport
             duration, wait, distance = SPEEDS[self.speed]
             # The grid is left-anchored and keeps its 16:9 natural x on 21:9 (only the glyphs are
-            # squeezed in the normalized frame), so x=810 stays in the gap between columns 5/6.
+            # squeezed in the normalized frame), so x=810 stays in the gap between columns 4/5
+            # (x=719 and x=903).
             swipe_x = int(round(810 * vp.horizontal_scale))
             vs = vp.vertical_scale
             start_y, end_y = (

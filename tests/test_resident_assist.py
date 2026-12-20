@@ -1843,6 +1843,35 @@ class TestResidentCollectionClaimAssist(unittest.TestCase):
         self.assertAlmostEqual(clicks2[0][0], round(jump_x * scale), delta=5)
         self.assertAlmostEqual(clicks2[0][1], 582, delta=4)
 
+    def test_encyclopedia_main_target_keeps_vertical_axis_unscaled_on_ultrawide(self) -> None:
+        """Only x is squeezed on 21:9: vertical tolerance, natural-pixel distance and fallback dy must stay unscaled."""
+        vp = GameViewport((5120, 2160), 0, 2160)
+        scale = vp.horizontal_scale
+
+        # Badge 120 natural px above 当前收藏值 (147, 655): within the 150px natural tolerance but
+        # beyond the old 150*scale=112.5px scaled limit, so it must still resolve to the button.
+        name, tx, ty = encyclopedia_main_target(vp.hud_x(157), 535, scale)
+        self.assertEqual((name, tx, ty), ("当前收藏值", vp.hud_x(147), 655))
+
+        # Fallback click keeps the full 30px vertical offset (no horizontal_scale on y).
+        name, tx, ty = encyclopedia_main_target(600, 40, scale)
+        self.assertEqual(name, "分类")
+        self.assertEqual(ty, 70)
+
+    def test_has_encyclopedia_cue_accepts_explicit_horizontal_scale(self) -> None:
+        if not self.vision.ready:
+            self.skipTest("gift_badge template missing")
+        tpl = self.vision.badge_template
+        assert tpl is not None
+        vp = GameViewport((5120, 2160), 0, 2160)
+        scale = vp.horizontal_scale
+        page = self._natural_ultrawide_page(scale, (232, 244, 245))
+        self._paste_circular_badge(page, tpl, int(round(1280 / scale)) - (1280 - 1162), 361, scale_x=1.9, scale_y=1.9)
+        chest_frame = self._squeeze_ultrawide_page(page, scale)
+        # Vision without an injected scale fn still honours the explicit parameter (symmetry with has_footprints_cue).
+        self.assertFalse(self.vision.has_encyclopedia_cue(chest_frame))
+        self.assertTrue(self.vision.has_encyclopedia_cue(chest_frame, horizontal_scale=scale))
+
     def test_footprints_sidebar_cue_covers_every_anchor(self) -> None:
         """A badge at any of the three plausible layouts must still be seen."""
         if not self.vision.ready:
