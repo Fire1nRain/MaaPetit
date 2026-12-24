@@ -175,6 +175,33 @@ class TestSongCardReader(unittest.TestCase):
             self.assertGreaterEqual(y + h, bottom)
         self.assertEqual((x, w), (sc.TEXT_ROI[0], sc.TEXT_ROI[2]))
 
+    def test_a_21_9_frame_squeezes_the_header_and_text_roi_about_the_centre(self) -> None:
+        from maapetit.agent.game_view import DisplayProfile, require_game_frame
+
+        reference = _frame(header=True)
+        capture = cv2.warpAffine(
+            reference,
+            np.float32([[2, 0, 440], [0, 2, 0]]),
+            (3440, 1440),
+            borderMode=cv2.BORDER_REPLICATE,
+        )
+        viewport = require_game_frame(capture, DisplayProfile.ULTRAWIDE)
+        frame = viewport.normalize(capture)
+        reader = sc.SongCardReader(
+            LIBRARY,
+            vertical_scale_fn=lambda: viewport.vertical_scale,
+            horizontal_scale_fn=lambda: viewport.horizontal_scale,
+        )
+        self.assertGreater(reader.header_score(frame), 0.9)
+        self.assertLess(reader.header_score(np.full_like(frame, 110)), 0.5)
+        ocr = _Ocr(["走一起去派对", "困难节奏"])
+        self.assertIsNotNone(reader.poll(frame, 10.0, ocr))
+        self.assertEqual(ocr.calls[0]["roi"], sc.card_roi(sc.TEXT_ROI, 1.0, viewport.horizontal_scale))
+        x, y, w, h = ocr.calls[0]["roi"]
+        self.assertGreater(x, sc.TEXT_ROI[0])
+        self.assertLess(x + w, sc.TEXT_ROI[0] + sc.TEXT_ROI[2])
+        self.assertAlmostEqual(w, round(sc.TEXT_ROI[2] * viewport.horizontal_scale), delta=2)
+
 
 # ------------------------------------------------------------------ the card's sound
 
