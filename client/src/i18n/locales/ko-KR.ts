@@ -2705,6 +2705,10 @@ export default {
         label: '오디오 인식',
         hint: '게임 소리를 듣고 인식하므로 음소거하지 마세요. 끄면 시각 인식을 사용하며 정확도가 낮아질 수 있습니다.',
       },
+      AssistRhythmFreePress: {
+        label: '자유 입력 시험 입력',
+        hint: '본 시작 전 자유 입력 단계에서 A/W/D를 무작위로 눌러 자동 리듬이 활성화되었음을 알립니다.',
+      },
       AssistCooking: {
         label: '요리 어시스트',
         shortLabel: '요리',

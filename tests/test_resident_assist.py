@@ -1009,7 +1009,7 @@ class TestResidentCollectionClaimAssist(unittest.TestCase):
         exp_pipe = json.loads((ROOT / "resource" / "pipeline" / "exploration.json").read_text(encoding="utf-8"))
         self.assertIn("AssistRhythmAudio", exp_opts["global_option"])
         rhythm_setting = next(s for s in exp_opts["setting"] if s["name"] == "rhythm_assist")
-        self.assertEqual(rhythm_setting["option"], ["AssistRhythmAudio"])
+        self.assertEqual(rhythm_setting["option"], ["AssistRhythmAudio", "AssistRhythmFreePress"])
         option = exp_opts["option"]["AssistRhythmAudio"]
         self.assertEqual(option["default_case"], "Yes")
         values = {
@@ -1018,6 +1018,20 @@ class TestResidentCollectionClaimAssist(unittest.TestCase):
         }
         self.assertEqual(values, {"Yes": True, "No": False})
         self.assertEqual(exp_pipe["MaaPetit_Assist_Rhythm_Audio"]["custom_action_param"], {"value": True})
+
+    def test_rhythm_free_press_option_wired_and_off_by_default(self) -> None:
+        exp_opts = json.loads((ROOT / "tasks" / "Exploration.json").read_text(encoding="utf-8"))
+        exp_pipe = json.loads((ROOT / "resource" / "pipeline" / "exploration.json").read_text(encoding="utf-8"))
+        self.assertIn("AssistRhythmFreePress", exp_opts["global_option"])
+        option = exp_opts["option"]["AssistRhythmFreePress"]
+        self.assertEqual(option["type"], "switch")
+        self.assertEqual(option["default_case"], "No")
+        values = {
+            case["name"]: case["pipeline_override"]["MaaPetit_Assist_Rhythm_FreePress"]["custom_action_param"]["value"]
+            for case in option["cases"]
+        }
+        self.assertEqual(values, {"Yes": True, "No": False})
+        self.assertEqual(exp_pipe["MaaPetit_Assist_Rhythm_FreePress"]["custom_action_param"], {"value": False})
 
     def test_swipe_controller_fast_ease_out_and_end_hold_suppresses_scrollrect_inertia(self) -> None:
         import math

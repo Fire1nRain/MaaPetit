@@ -34,6 +34,9 @@ Tunables (module constants)
   the real clock vision presses lead by it as well (measured live).
 - `RHYTHM_KEY_HOLD_SEC = 0.022 s`, `PLAY_CAPTURE_LOCKOUT_SEC = 0.095 s`.
 - `BANNER_MATCH_THRESHOLD = 0.72`, `HOST_MIN_CONFIDENCE = 0.45`.
+- `FREE_PRESS_ROI`, `FREE_PRESS_MATCH_THRESHOLD = 0.85`: the W key-hint pill shown only in
+  the pre-start free-press phase (the resident loop's heartbeat taps, see
+  `rhythm_free_press.RhythmFreePress`).
 - `POSE_RUN_MIN_PEAK_SCORE = 0.68`, `POSE_RUN_MIN_PEAK_MARGIN = 0.08`.
 """
 from __future__ import annotations
@@ -54,7 +57,7 @@ from maapetit.agent import video_annotations
 
 from maapetit.agent.img_types import Frame
 from maapetit.agent.daily.runtime import RESOURCE
-from maapetit.agent.game_view import REFERENCE_SIZE, panel_roi, scale_vertical_roi
+from maapetit.agent.game_view import REFERENCE_SIZE, panel_roi, scale_bottom_anchored_roi, scale_vertical_roi
 from maapetit.agent.rhythm_report import RhythmSessionReport
 
 if TYPE_CHECKING:
@@ -135,6 +138,12 @@ class RhythmAudioSource(Protocol):
 LISTEN_BANNER_ROI = (504, 176, 272, 58)
 PLAY_BANNER_ROI = (552, 176, 164, 58)
 BANNER_COLOR_ROI = (500, 180, 280, 56)
+# Pre-start free-press phase: the bottom-centre key hints (「按W键，做向上动作」 and its
+# A/D siblings) show only while the stage lets the player try keys, and disappear once
+# gameplay begins. The W pill's text differs most from A/D: live frames score 0.987+ on
+# W, at most 0.74 against an A/D pill, and at most 0.40 outside the hint row.
+FREE_PRESS_ROI = (520, 495, 240, 95)
+FREE_PRESS_MATCH_THRESHOLD = 0.85
 HOST_POSE_ROI = (570, 330, 140, 180)
 HOST_POSE_SEARCH_PAD = 9
 
@@ -338,6 +347,9 @@ class RhythmVision:
         self._play_tpl = _load_rgba_template(image_root / "banner_play.png")
         self._banner_scale = (1.0, 1.0)
         self._scaled_banners = (self._listen_tpl, self._play_tpl)
+        self._free_tpl = _load_rgba_template(image_root / "free_press_w.png")
+        self._free_scale = (1.0, 1.0)
+        self._scaled_free = self._free_tpl
         self._host_tpls: dict[str, list[Frame]] = {}
         self._primary_tpls: dict[str, Frame] = {}
         for pose, names in self._HOST_FILES.items():
@@ -358,6 +370,10 @@ class RhythmVision:
             and self._play_tpl is not None
             and all(pose in self._host_tpls for pose in ("IDLE", "A", "W", "D"))
         )
+
+    @property
+    def free_press_ready(self) -> bool:
+        return self._free_tpl is not None
 
     def _scales(self) -> tuple[float, float]:
         """Current ``(vertical, horizontal)`` residual squeeze of the normalized frames."""
@@ -463,6 +479,32 @@ class RhythmVision:
                 )
                 return BannerHit(phase)
         return None
+
+    def free_press_score(self, frame: Frame) -> float:
+        """Masked NCC of the free-press W key hint; 0 when it is absent or a banner shows."""
+        if (
+            self._free_tpl is None
+            or frame.ndim != 3
+            or frame.shape[0] < 720
+            or frame.shape[1] < 1280
+        ):
+            return 0.0
+        if self.detect_banner_fast(frame) is not None:
+            return 0.0
+        scale, hscale = self._scales()
+        if (scale, hscale) != self._free_scale:
+            self._scaled_free = self._scale_banner(self._free_tpl, scale, hscale)
+            self._free_scale = (scale, hscale)
+        if self._scaled_free is None:
+            return 0.0
+        # Bottom-centre hint row: bottom-anchored vertically (16:10), centred horizontally
+        # (21:9 squeezes centred UI by horizontal_scale).
+        roi = panel_roi(scale_bottom_anchored_roi(FREE_PRESS_ROI, scale, pad_y=3), hscale)
+        return self._match_masked_roi(frame, roi, self._scaled_free)
+
+    def detect_free_press(self, frame: Frame) -> bool:
+        """True while the stage shows the pre-start free-press key hints."""
+        return self.free_press_score(frame) >= FREE_PRESS_MATCH_THRESHOLD
 
     def extract_host_crop(self, frame: Frame) -> Frame | None:
         if frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
@@ -1798,6 +1840,49 @@ class _VisionChart:
         return f"；未用谱面：{_rejection_text(self.rejection, sense='看到')}"
 
 
+def tap_rhythm_key(
+    key: str,
+    *,
+    controller: _RhythmController,
+    adapter: ForegroundInput,
+    now_fn: Callable[[], float] = wall_time.perf_counter,
+    sleep_fn: Callable[[float], bool],
+    is_stopped: Callable[[], bool],
+    on_down: Callable[[float, float], None] | None = None,
+) -> bool:
+    """Tap one rhythm key (A/W/D) with a short hold.
+
+    ``on_down(down_at, posted_at)`` is called for a foreground press, for the session's
+    press-timing report. Returns False when the key is unknown, stopped, or could not
+    be delivered.
+    """
+    vk = VK_MAP.get(key)
+    if vk is None or is_stopped():
+        return False
+    if adapter.foreground():
+        posted_at = now_fn()
+        down_job = controller.post_key_down(vk).wait()
+        if not down_job.succeeded:
+            return False
+        down_at = now_fn()
+        if on_down is not None:
+            on_down(down_at, posted_at)
+        try:
+            _precision_wait(
+                down_at + RHYTHM_KEY_HOLD_SEC,
+                now_fn=now_fn,
+                sleep_fn=sleep_fn,
+                is_stopped=is_stopped,
+                real_clock=now_fn is wall_time.perf_counter,
+            )
+        finally:
+            controller.post_key_up(vk).wait()
+        return True
+    if not adapter.capture_requires_foreground and adapter.capturable():
+        return bool(adapter.click_window_key(vk, sleep_fn, seconds=RHYTHM_KEY_HOLD_SEC))
+    return False
+
+
 def run_rhythm_session(
     adapter: ForegroundInput,
     controller: _RhythmController,
@@ -1892,31 +1977,19 @@ def run_rhythm_session(
     press_timing: list[tuple[float, float]] = []
 
     def _tap_key(key: str, target_t: float) -> bool:
-        vk = VK_MAP.get(key)
-        if vk is None or is_stopped():
-            return False
-        if adapter.foreground():
-            posted_at = now_fn()
-            down_job = controller.post_key_down(vk).wait()
-            if not down_job.succeeded:
-                return False
-            down_at = now_fn()
+        def _record(down_at: float, posted_at: float) -> None:
             press_timing.append((down_at - target_t, down_at - posted_at))
             report.note_press(down_at - target_t, down_at - posted_at)
-            try:
-                _precision_wait(
-                    down_at + RHYTHM_KEY_HOLD_SEC,
-                    now_fn=now_fn,
-                    sleep_fn=sleep_fn,
-                    is_stopped=is_stopped,
-                    real_clock=real_clock,
-                )
-            finally:
-                controller.post_key_up(vk).wait()
-            return True
-        if not adapter.capture_requires_foreground and adapter.capturable():
-            return bool(adapter.click_window_key(vk, sleep_fn, seconds=RHYTHM_KEY_HOLD_SEC))
-        return False
+
+        return tap_rhythm_key(
+            key,
+            controller=controller,
+            adapter=adapter,
+            now_fn=now_fn,
+            sleep_fn=sleep_fn,
+            is_stopped=is_stopped,
+            on_down=_record,
+        )
 
     def _observe(at: float) -> tuple[Frame | None, str | None]:
         """Return a frame to classify (vision) or the beat clock's phase (audio).

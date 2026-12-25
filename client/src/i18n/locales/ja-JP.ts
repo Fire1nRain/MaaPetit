@@ -2717,6 +2717,10 @@ export default {
         label: '音声認識',
         hint: 'ゲーム音声を聞き取るため、ミュートしないでください。オフにすると視覚認識に切り替わり、精度が下がる場合があります。',
       },
+      AssistRhythmFreePress: {
+        label: 'フリー入力の試打',
+        hint: '本番前の自由入力中に A/W/D をランダムに試打し、自動リズムが有効であることを示します。',
+      },
       AssistCooking: {
         label: '料理アシスト',
         shortLabel: '料理',

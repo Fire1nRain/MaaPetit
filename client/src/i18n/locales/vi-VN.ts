@@ -2597,6 +2597,10 @@ export default {
         label: 'Nhận diện âm thanh',
         hint: 'Nghe âm thanh trò chơi, đừng tắt tiếng; tắt mục này để dùng nhận diện hình ảnh, độ chính xác có thể thấp hơn.',
       },
+      AssistRhythmFreePress: {
+        label: 'Thử phím khi nhập tự do',
+        hint: 'Ngẫu nhiên nhấn A/W/D trong giai đoạn nhập tự do trước khi bắt đầu để báo hiệu tự động nhịp điệu đang hoạt động.',
+      },
       AssistCooking: {
         label: 'Hỗ trợ nấu ăn',
         shortLabel: 'Nấu ăn',

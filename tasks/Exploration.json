@@ -7,7 +7,8 @@
     "AssistPickupAllowOpen",
     "AssistPickupWhitelist",
     "AssistPickupBlacklist",
-    "AssistRhythmAudio"
+    "AssistRhythmAudio",
+    "AssistRhythmFreePress"
   ],
   "setting": [
     {
@@ -30,7 +31,8 @@
       "label": "$setting.rhythm_assist.label",
       "description": "$setting.rhythm_assist.description",
       "option": [
-        "AssistRhythmAudio"
+        "AssistRhythmAudio",
+        "AssistRhythmFreePress"
       ],
       "default_expand": false
     }
@@ -557,6 +559,36 @@
           "label": "$option.common.off",
           "pipeline_override": {
             "MaaPetit_Assist_Rhythm_Audio": {
+              "custom_action_param": {
+                "value": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AssistRhythmFreePress": {
+      "type": "switch",
+      "label": "$option.AssistRhythmFreePress.label",
+      "description": "$option.AssistRhythmFreePress.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_Assist_Rhythm_FreePress": {
+              "custom_action_param": {
+                "value": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_Assist_Rhythm_FreePress": {
               "custom_action_param": {
                 "value": false
               }

@@ -27,7 +27,7 @@ MaaPetit 采用 MaaFramework ProjectInterface v2 规范（`interface_version: 2`
 | `tasks/TreeChopping.json` | `option`, `task` | 自动砍树任务 `tree_chopping` 及路线选项 |
 | `tasks/CloseGame.json` | `option`, `task` | 队列收尾关闭游戏任务 `close_game` |
 | `tasks/Daily.json` | `option`, `task` | 开发中占位任务（`daily_routine`、`crop_market_check`、`galactic_bazaar_daily`）及其子模块选项 |
-| `tasks/Exploration.json` | `global_option`, `setting`, `option` | 11 项常驻辅助开关、自动拾取过滤规则与节奏挑战音频识别开关（通过设置项与 `MaaPetit_Exploration` 会话生效，不含队列 `task`） |
+| `tasks/Exploration.json` | `global_option`, `setting`, `option` | 11 项常驻辅助开关、自动拾取过滤规则、节奏挑战音频识别与自由按键试按开关（通过设置项与 `MaaPetit_Exploration` 会话生效，不含队列 `task`） |
 | `tasks/Gathering.json` | `option`, `task` | 采集相关任务及选项 |
 | `tasks/Navigation.json` | `option`, `task` | 自动寻路相关任务及选项 |
 | `tasks/Presets.json` | `preset` | 新建配置页时可选的 6 套内置任务预设 |
@@ -175,7 +175,7 @@ MaaPetit 在 `interface.json` 中声明 1 个 Windows 控制器与 2 个 Linux �
 | --- | --- | --- | --- |
 | `game_keys` | 游戏键位与对话辅助 | `true` | `GameKey_Skip`, `AssistDialogueChoice`, `AssistDialogueChoiceSkipNpc`, `AssistDialogueChoiceBlacklist` |
 | `pickup_assist` | 自动拾取过滤 | `false` | `AssistPickupMode`, `AssistPickupAllowPick`, `AssistPickupAllowHarvest`, `AssistPickupAllowSnowball`, `AssistPickupAllowOpen`, `AssistPickupWhitelist`, `AssistPickupBlacklist` |
-| `rhythm_assist` | 自动节奏挑战 | `false` | `AssistRhythmAudio` |
+| `rhythm_assist` | 自动节奏挑战 | `false` | `AssistRhythmAudio`, `AssistRhythmFreePress` |
 | `game_engine` | 画面与识别引擎 | `true` | `GameDisplayProfile`, `DirectMLAcceleration`, `PlayerPositionCalibration` |
 | `uid_cover` | UID 遮挡（显示在「悬浮窗」页） | `true` | `TaskUidMask` |
 | `task_behavior` | 任务运行策略 | `true` | `FocusLostBehavior`, `TaskKeepAwake`, `MouseMotionSpeed`, `NetworkReconnect` |
@@ -252,7 +252,7 @@ MaaPetit 在 `interface.json` 中声明 1 个 Windows 控制器与 2 个 Linux �
 - 目标份数可以超过可用库存。多选食材的库存记录完整时，按品质、可用星级和保留数量计算最多可做的份数，各格共享的库存只算一次。运行时以此为上限，保留清单原值。记录不全时交给选料流程核对。
 - 「自动探索」页签单独发送 `target: "unlock"`、`portions: 0` 和任务参数 `explore: true`，表示只探索。自动做菜任务只做学会的菜，旧清单中的 `unlock` 条目为 0 份时跳过并记录，指定正数份数时照常做菜。
 
-#### 4. 常驻辅助、自动拾取过滤与节奏挑战识别（20 项）
+#### 4. 常驻辅助、自动拾取过滤与节奏挑战识别（21 项）
 
 | 选项键名 | 中文标签 | 类型 | 默认值 | 可选 `cases` 或 `inputs` 字段 |
 | --- | --- | --- | --- | --- |
@@ -276,6 +276,7 @@ MaaPetit 在 `interface.json` 中声明 1 个 Windows 控制器与 2 个 Linux �
 | `AssistPickupWhitelist` | 自动拾取补充触发词（白名单） | `input` | `""` | 字段 `keywords` |
 | `AssistPickupBlacklist` | 自动拾取排除关键词（黑名单） | `input` | `""` | 字段 `keywords` |
 | `AssistRhythmAudio` | 音频识别（自动节奏挑战） | `switch` | `"Yes"` | `Yes`, `No` |
+| `AssistRhythmFreePress` | 自由按键阶段随机试按（自动节奏挑战） | `switch` | `"No"` | `Yes`, `No` |
 
 #### 5. 开发中日常占位选项（10 项，`tasks/Daily.json`）
 

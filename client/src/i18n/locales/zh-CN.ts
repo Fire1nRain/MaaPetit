@@ -2676,6 +2676,10 @@ export default {
         label: '音频识别',
         hint: '读取游戏声音，请勿静音；关闭后改用视觉识别，准确性可能降低。',
       },
+      AssistRhythmFreePress: {
+        label: '自由按键试按',
+        hint: '正式开场前的自由按键阶段随机按 A/W/D，提示自动节奏已生效。',
+      },
       AssistCooking: {
         label: '辅助做菜',
         shortLabel: '做菜',

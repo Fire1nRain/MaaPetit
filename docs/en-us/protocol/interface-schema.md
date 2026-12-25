@@ -195,7 +195,7 @@ Cases on `select` and `switch` options can declare nested `option: ["ChildOption
 
 ### Global Settings Panels (`global_option` & `setting`)
 
-Runtime & Hotkeys contains the `game_keys`, `pickup_assist` and `rhythm_assist` groups, including `AssistPickupMode` and `AssistRhythmAudio`. They remain in `globalOptionValues`. The `game_engine` group also includes `DirectMLAcceleration` and `PlayerPositionCalibration`. The `task_behavior` group includes `NetworkReconnect` with its nested limits. The `petit_macos` controller adds the collapsed `macos_host` group for `MacOSHost`.
+Runtime & Hotkeys contains the `game_keys`, `pickup_assist` and `rhythm_assist` groups, including `AssistPickupMode`, `AssistRhythmAudio` and `AssistRhythmFreePress`. They remain in `globalOptionValues`. The `game_engine` group also includes `DirectMLAcceleration` and `PlayerPositionCalibration`. The `task_behavior` group includes `NetworkReconnect` with its nested limits. The `petit_macos` controller adds the collapsed `macos_host` group for `MacOSHost`.
 
 | Option Key | File & Setting Panel | Type | Allowed Values / Fields | Default | Target Override Node |
 | --- | --- | --- | --- | --- | --- |
@@ -217,6 +217,7 @@ Runtime & Hotkeys contains the `game_keys`, `pickup_assist` and `rhythm_assist` 
 | `AssistPickupWhitelist` | `tasks/Exploration.json` (`pickup_assist`) | `input` | `keywords` (string) | `""` | `MaaPetit_Assist_PickupFilter` |
 | `AssistPickupBlacklist` | `tasks/Exploration.json` (`pickup_assist`) | `input` | `keywords` (string) | `""` | `MaaPetit_Assist_PickupFilter` |
 | `AssistRhythmAudio` | `tasks/Exploration.json` (`rhythm_assist`) | `switch` | `Yes`, `No` | `"Yes"` | `MaaPetit_Assist_Rhythm_Audio` |
+| `AssistRhythmFreePress` | `tasks/Exploration.json` (`rhythm_assist`) | `switch` | `Yes`, `No` | `"No"` | `MaaPetit_Assist_Rhythm_FreePress` |
 
 `options/GameKeys.json` also defines four per-task keybind selectors (`GameKey_Phone` default `"esc"` with `esc|tab|p|f1`; `GameKey_Map` default `"m"` with `m|tab|g`; `GameKey_Backpack` default `"e"` with `e|b|i|tab`; `GameKey_Interact` default `"f"` with `f|e`). Note that `set_game_keys` in `ai/mcp_server.py` only modifies keys present in `global_option` that start with `GameKey` (currently `GameKey_Skip`).
 

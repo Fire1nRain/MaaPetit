@@ -463,6 +463,8 @@
   "option.AssistRhythm.description": "参加星空街市阿莱舞台「节奏挑战」时自动识别主持人动作并按节拍回放 A/W/D；默认使用音频识别，可关闭「音频识别」改用视觉识别。",
   "option.AssistRhythmAudio.label": "音频识别",
   "option.AssistRhythmAudio.description": "读取游戏自身的声音识别主持人动作（系统不支持时改录默认播放设备），请勿将游戏静音，录不到声音的场次会改用视觉识别；关闭后始终使用视觉识别，准确性可能降低。",
+  "option.AssistRhythmFreePress.label": "自由按键阶段随机试按",
+  "option.AssistRhythmFreePress.description": "正式开场前可以自由按键的练习阶段里，识别屏幕底部的按键提示并随机按 A/W/D（含连按组合），用来提示自动节奏已生效；默认关闭。",
   "option.AssistCooking.label": "辅助做菜",
   "option.AssistCooking.description": "做菜时自动按 Esc 跳过烹饪过场动画，并在弹出「获得物品」结算页时自动按 Esc 关闭，全程不移动鼠标。",
   "option.AssistCrafting.label": "辅助制作",

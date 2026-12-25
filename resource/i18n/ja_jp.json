@@ -438,6 +438,8 @@
   "option.AssistRhythm.description": "星海マーケットのステージ「リズムチャレンジ」で司会の動きを認識し、テンポに合わせて A/W/D を自動入力します。既定では音声認識を使い、「音声認識」をオフにすると視覚認識に切り替わります。",
   "option.AssistRhythmAudio.label": "音声認識",
   "option.AssistRhythmAudio.description": "ゲーム自体の音から司会の動きを認識します（システムが対応していない場合は既定の再生デバイスを録音）。ゲームをミュートしないでください。音が録れない回は視覚認識に切り替わります。オフにすると常に視覚認識を使いますが、精度が下がる場合があります。",
+  "option.AssistRhythmFreePress.label": "フリー入力時のランダム試打",
+  "option.AssistRhythmFreePress.description": "本番開始前の自由入力練習中に画面下のキーヒントを認識し、A/W/D（連続入力含む）をランダムに試打して自動リズムが有効なことを示します。既定はオフです。",
   "option.AssistCooking.label": "料理アシスト",
   "option.AssistCooking.description": "調理時のカットシーンとアイテム獲得画面を Esc で自動スキップします（マウスは動かしません）。",
   "option.AssistCrafting.label": "クラフトアシスト",

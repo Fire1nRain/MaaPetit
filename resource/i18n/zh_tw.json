@@ -449,6 +449,8 @@
   "option.AssistRhythm.description": "參加星空街市阿萊舞台「節奏挑戰」時自動辨識主持人動作並依節拍回放 A/W/D；預設使用音訊辨識，可關閉「音訊辨識」改用視覺辨識。",
   "option.AssistRhythmAudio.label": "音訊辨識",
   "option.AssistRhythmAudio.description": "讀取遊戲本身的聲音辨識主持人動作（系統不支援時改錄預設播放裝置），請勿將遊戲靜音，錄不到聲音的場次會改用視覺辨識；關閉後一律使用視覺辨識，準確性可能降低。",
+  "option.AssistRhythmFreePress.label": "自由按鍵階段隨機試按",
+  "option.AssistRhythmFreePress.description": "正式開場前可自由按鍵的練習階段中，辨識螢幕底部的按鍵提示並隨機按 A/W/D（含連按組合），用來提示自動節奏已生效；預設關閉。",
   "option.AssistCooking.label": "輔助做菜",
   "option.AssistCooking.description": "做菜時自動按 Esc 略過烹飪過場動畫，並在出現「獲得物品」結算頁時自動按 Esc 關閉，全程不移動滑鼠。",
   "option.AssistCrafting.label": "輔助製作",

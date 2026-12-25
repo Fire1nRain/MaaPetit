@@ -2350,6 +2350,8 @@ class TestAssistRhythmAudioCleanup(unittest.TestCase):
             self.assertTrue(exp.run_assist())
         audio.stop.assert_called_once_with()
         self.assertEqual(released, [True])
+        # Free-press taps are opt-in and stay off unless their switch is enabled.
+        self.assertIsNone(exp._rhythm_free_press)
 
 
 if __name__ == "__main__":

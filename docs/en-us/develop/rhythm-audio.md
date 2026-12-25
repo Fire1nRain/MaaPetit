@@ -5,6 +5,7 @@ Auto-Rhythm Challenge reads the host's demonstration from the game audio by defa
 ## Scope
 
 - A session starts when Resident Assist sees the rhythm challenge banner at the Alai Stage in the Galactic Bazaar.
+- In the free-press phase before the song (the bottom of the screen shows key hints such as "按W键，做向上动作"), Resident Assist recognizes the hint and taps a random A/W/D key at a random interval to show auto-rhythm is active; the hints disappear when the first LISTEN bar starts, and the session still starts from the banner (see Free-Press Phase below).
 - With audio recognition on, template matching against the host's demonstration sounds gives what each LISTEN bar sounds like. The chart tracker aligns it to a round of a chart in the library: positions come from the chart, and each note's key is chosen from the A/W/D scores at its position under the same-key pattern (see Chart Lock below).
 - Before the song, a song card ("本场曲目") with the title and level shows in the middle of the screen. Resident Assist reads the title when it sees the card's header (or, with audio recognition on, hears the card's sound), and the sessions of that song align only to its charts, on audio and on vision alike; without a card the whole library is used (see Song Card below).
 - A round that fits no chart replays the round's detected notes, with the reason in the log; a round without detected notes presses nothing and does not fall back to pose parsing, and late notes keep being added during PLAY. If the audio session cannot start, or recorded no game sound before the challenge (a muted game), that session uses vision.
@@ -22,11 +23,13 @@ Auto-Rhythm Challenge reads the host's demonstration from the game audio by defa
 | `src/maapetit/agent/rhythm_charts.py` | The pre-encoded chart library: reads `charts.json`, same-key patterns, key assignment (shared with the debug UI) |
 | `src/maapetit/agent/rhythm_chart_tracker.py` | Live chart alignment (shared by audio and vision): scoring chart hypotheses, planning and locking, each tempo's round grid and the grid fit |
 | `src/maapetit/agent/rhythm_song_card.py` | Song card recognition: template match of the "本场曲目" header, the card's sound `SongCardCue`, OCR of the title and level and their match in the library |
-| `src/maapetit/agent/rhythm_vision.py` | `run_rhythm_session` phase machine and key scheduler, the `RhythmAudioSource` interface, chart replay and per-press keys, vision chart alignment (`_VisionChart`) |
+| `src/maapetit/agent/rhythm_vision.py` | `run_rhythm_session` phase machine and key scheduler, the `RhythmAudioSource` interface, chart replay and per-press keys, vision chart alignment (`_VisionChart`), free-press hint detection (`detect_free_press`) and the single-key tap `tap_rhythm_key` |
+| `src/maapetit/agent/rhythm_free_press.py` | The free-press heartbeat state machine: confirmation streak, random interval, random key and exit |
 | `src/maapetit/agent/rhythm_report.py` | A session's failure report: the categories, counts and timings the session records, and the anonymous `rhythm_session` event when something went wrong (see Failure Telemetry) |
-| `src/maapetit/agent/daily/exploration.py` | Reads `MaaPetit_Assist_Rhythm_Audio`, starts and stops capture for the process that owns the game window, loads the chart library, reads the song card in the capture loop and hands it to the session (audio and vision alike), logs fallbacks, sends the failure telemetry of a session that went wrong |
+| `src/maapetit/agent/daily/exploration.py` | Reads `MaaPetit_Assist_Rhythm_Audio`, starts and stops capture for the process that owns the game window, loads the chart library, reads the song card in the capture loop and hands it to the session (audio and vision alike), detects the free-press phase and taps random keys, logs fallbacks, sends the failure telemetry of a session that went wrong |
 | `resource/audio/rhythm/` | `a.npy`, `w.npy`, `d.npy`, `whoosh.npy`, `countdown_beep.npy`, the song card's sound `song_card.npy`, and the 24 pre-encoded charts in `charts.json` |
 | `resource/image/rhythm/song_card_header.png` | Template of the song card's "本场曲目" header |
+| `resource/image/rhythm/free_press_w.png` | Template of the W key hint "按W键，做向上动作" shown in the free-press phase (transparent background, only the pill and its text) |
 | `tests/rhythm_audio_debug/` | Recording-based debug UI: aligns the pre-encoded chart library to a recording, checks each round's key choice and edits the charts |
 | `client/src/components/ResidentAssistModal.tsx` | The Audio recognition switch in the Auto-Rhythm Challenge card |
 
@@ -174,6 +177,16 @@ A start from a whoosh or the count-in is exact to a few milliseconds, but a bann
 
 A card can be misread. Before a chart is locked, when the known charts misfit `KNOWN_MISFIT_ROUNDS = 3` rounds in a row (notes not heard, extra sounds, nothing heard, a grid the notes cannot place, or no clear leader while the best misses more than one note), the tracker drops the card and scores the whole library, and the log says the title may have been misread. Of the rounds heard before, only those whose key evidence is still kept (the last 7 s) are scored again. A title not in the library, a failed initialization, a missing header template or a recognition error is logged, and the whole library is used; without the sound template the card is read from frames only.
 
+## Free-Press Phase
+
+Before a song the bottom of the stage shows three key-hint pills ("按W键，做向上动作", "按A键，做向左动作" and "按D键，做向右动作") and lets the player press A/W/D freely; the hints disappear once the first LISTEN bar starts. On every 0.1 s capture, after `detect_banner` misses, Resident Assist checks for them (`RhythmVision.detect_free_press`):
+
+- Template and threshold: only the centred W pill is matched. `free_press_w.png` is a 184×51 RGBA image at the 1280×720 reference scale; its alpha mask keeps only the rounded pill and its text, and the transparent background takes no part in matching. Masked `TM_CCOEFF_NORMED` over the reference ROI (x 520–760, y 495–590) scores a hit at `FREE_PRESS_MATCH_THRESHOLD = 0.85` or more. Live 16:9 window captures score 0.987–0.990 and the 21:9 ultrawide capture 0.996; the W template scores at most 0.74 against an A/D pill and 0.40 outside the hint row. The pills float vertically and slide sideways; matching handles the translation and the ROI keeps margin for it.
+- Display scaling: the hints are centred UI, so horizontally the ROI uses `panel_roi` (0.75 squeeze on 21:9, with the template scaled by `horizontal_scale`) and vertically the bottom-anchored `scale_bottom_anchored_roi` (16:10 uses `vertical_scale`).
+- State and debounce: `detect_banner_fast` is checked first and suppresses a hit while a LISTEN/PLAY phase shows, so gameplay keeps the banner. Two consecutive matched polls enter the free-press phase; `FREE_PRESS_EXIT_SEC = 1.5 s` without a hit leaves it, so animation frames do not make the state flicker. A banner hit resets it before the session starts.
+- Heartbeat taps: once the phase is confirmed the first tap comes after `0.2–0.5 s` (`FREE_PRESS_FIRST_DELAY_SEC`), then gestures are separated by a random `0.6–1.4 s` (`FREE_PRESS_INTERVAL_SEC`). Each gesture is a random 1–3 key sequence: a single key, a same-key repeat (A-A), or a short combo (W-A-D), with `0.10–0.18 s` between its keys (`FREE_PRESS_COMBO_GAP_SEC`). A gesture's first key is drawn from a shuffled bag of A/W/D, so each key (W included) appears once every three gestures and is never skipped for long; later keys of a combo repeat the previous key half the time and are random otherwise. Taps use `tap_rhythm_key` with a 22 ms hold, only while the game window is in the foreground, and do not set `rhythm_acted`, so `RHYTHM_COOLDOWN = 2.0 s` cannot delay the next banner check or the next tap.
+- Both audio and vision modes use this detection: even with audio recognition on, Resident Assist captures frames every 0.1 s outside a session, and the player's key sounds do not match the host's demonstration templates, so the pre-roll of the following `begin_session` is unaffected. Without `free_press_w.png` the missing template is logged and the taps are skipped; the auto-rhythm challenge itself still works.
+
 ## Vision Chart Alignment
 
 With audio recognition off, or when a session falls back to vision, `run_rhythm_session` still reads the banners and the host's moves from captured frames, and at each PLAY start it hands the moves parsed from that round's LISTEN bar to the chart tracker (`rhythm_vision._VisionChart`). The library and the rules for scoring, planning and locking are those of audio (see Chart Lock). Vision has no whoosh and hears no 3-2-1, so the tracker takes its inputs from the screen:
@@ -206,6 +219,12 @@ The Auto-Rhythm Challenge card on the Resident Assist page has an Audio recognit
 - When it is off, audio capture does not start and the rhythm challenge uses vision recognition, which also reads the song card and aligns to the chart library (see Vision Chart Alignment).
 
 On the task side, `AssistRhythmAudio` writes `Yes` / `No` into `custom_action_param.value` of `MaaPetit_Assist_Rhythm_Audio`. That node defaults to `true` in `resource/pipeline/exploration.json`, and the agent reads it with `_feature_enabled("MaaPetit_Assist_Rhythm_Audio", True)`.
+
+The same card has a "Free-press taps" switch (`AssistRhythmFreePress`, off by default):
+
+- It is off by default; only when enabled does the agent create `RhythmFreePress` and detect the free-press phase. When off, the phase's template match and taps are skipped.
+- It is also a global option in `tasks/Exploration.json`, grouped with Audio recognition under Settings → Runtime & Hotkeys → Auto-Rhythm Challenge, and does not count toward the "at least one assist feature" check.
+- It writes `MaaPetit_Assist_Rhythm_FreePress`'s `custom_action_param.value`; that node defaults to `false` in `resource/pipeline/exploration.json`, and the agent reads it with `_feature_enabled("MaaPetit_Assist_Rhythm_FreePress", False)`. It only requires Auto-Rhythm Challenge itself to be on and is independent of audio or vision recognition.
 
 Fallback order:
 
@@ -409,7 +428,7 @@ End-to-end replay: the real `run_rhythm_session` and audio runtime replay 40 ses
 - `src/maapetit/agent/rhythm_song_card.py`: `SongCardReader`, `SongCardCue`, `SongCard`, `match_card`.
 - `src/maapetit/agent/rhythm_vision.py`: `run_rhythm_session`, `RhythmAudioSource`, `sanitize_bar_duration`, `parse_listen_notes`, `listen_parse_window`, `_VisionChart`, `VisionEvidence`.
 - `src/maapetit/agent/rhythm_report.py`: `RhythmSessionReport` (`failures`, `event`), `EVENTS_PER_RUN`.
-- `src/maapetit/agent/daily/exploration.py`: `_open_rhythm_audio`, `_load_rhythm_charts`, `_open_rhythm_song_card`, `_read_rhythm_song_card`, `_feature_enabled("MaaPetit_Assist_Rhythm_Audio", True)`.
-- `tasks/Exploration.json`: the `AssistRhythmAudio` option and the `rhythm_assist` settings group.
+- `src/maapetit/agent/daily/exploration.py`: `_open_rhythm_audio`, `_load_rhythm_charts`, `_open_rhythm_song_card`, `_read_rhythm_song_card`, `_rhythm_free_press_poll`, `_feature_enabled("MaaPetit_Assist_Rhythm_Audio", True)`, `_feature_enabled("MaaPetit_Assist_Rhythm_FreePress", False)`.
+- `tasks/Exploration.json`: the `AssistRhythmAudio` and `AssistRhythmFreePress` options and the `rhythm_assist` settings group.
 - `tests/rhythm_audio_debug/charts.py`: saving the library, chart identification and alignment over a whole recording, per-round key choice, review rules.
 - `tests/rhythm_audio_debug/README.md`: full debug UI notes.

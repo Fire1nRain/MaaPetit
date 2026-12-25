@@ -96,6 +96,7 @@ if TYPE_CHECKING:
     from maapetit.agent.stamina import FoodVision
     from maapetit.agent.rhythm_audio_runtime import RhythmAudioRuntime
     from maapetit.agent.rhythm_charts import ChartLibrary
+    from maapetit.agent.rhythm_free_press import RhythmFreePress
     from maapetit.agent.rhythm_song_card import SongCardReader
     from maapetit.agent.rhythm_vision import RhythmVision
     from maapetit.agent.tongs_vision import BugNetVision, TongsVision
@@ -186,6 +187,7 @@ class Exploration(Runtime):
         self._rhythm_vision: RhythmVision | None = None
         self._rhythm_charts: ChartLibrary | None = None
         self._rhythm_song_card: SongCardReader | None = None
+        self._rhythm_free_press: RhythmFreePress | None = None
         self._cooking_vision: CookingVision | None = None
         self._crafting_vision: CraftingVision | None = None
         self._collection_vision: CollectionAssistVision | None = None
@@ -383,6 +385,46 @@ class Exploration(Runtime):
             return
         if card is not None:
             self.log(f"节奏挑战：读到本场曲目「{card.label}」。", detail=True)
+
+    def _rhythm_free_press_poll(self, frame: Frame, frame_ts: float, adapter) -> None:
+        """Heartbeat during the pre-start free-press phase.
+
+        While the stage shows the key-hint pills (only before a song starts), tap a
+        random A/W/D key at a random interval so the user can see auto-rhythm is active.
+        A tap never sets ``rhythm_acted``: that would apply ``RHYTHM_COOLDOWN`` and delay
+        the next banner check (and the next tap).
+        """
+        fp = self._rhythm_free_press
+        vision = self._rhythm_vision
+        if fp is None or vision is None:
+            return
+        was_active = fp.active
+        active = fp.observe(vision.detect_free_press(frame), frame_ts)
+        if active != was_active:
+            self.log(
+                "节奏挑战：已进入自由按键阶段，自动试按提示生效中。"
+                if active
+                else "节奏挑战：已离开自由按键阶段。",
+                detail=True,
+            )
+        if not active or not fp.due(frame_ts):
+            return
+        if self.stopped or not adapter.foreground():
+            return
+        from maapetit.agent.rhythm_vision import tap_rhythm_key
+
+        key = fp.pick_key()
+        ok = tap_rhythm_key(
+            key,
+            controller=self.controller,
+            adapter=adapter,
+            now_fn=wall_time.perf_counter,
+            sleep_fn=self._assist_pause,
+            is_stopped=lambda: self.stopped,
+        )
+        fp.mark_tapped(frame_ts, key)
+        if ok:
+            self.log(f"节奏挑战：自由按键阶段试按 {key}，提示自动节奏已生效。", detail=True)
 
     def _choice_mode(self) -> str:
         params = node_action_params(self.context, "MaaPetit_Assist_DialogueChoice")
@@ -849,6 +891,7 @@ class Exploration(Runtime):
         auto_bug_on = self._feature_enabled("MaaPetit_Assist_AutoBug", False)
         rhythm_on = self._feature_enabled("MaaPetit_Assist_Rhythm", False)
         rhythm_audio_on = rhythm_on and self._feature_enabled("MaaPetit_Assist_Rhythm_Audio", True)
+        rhythm_free_press_on = rhythm_on and self._feature_enabled("MaaPetit_Assist_Rhythm_FreePress", False)
         cooking_on = self._feature_enabled("MaaPetit_Assist_Cooking", False)
         crafting_on = self._feature_enabled("MaaPetit_Assist_Crafting", False)
         footprints_on = self._feature_enabled("MaaPetit_Assist_Footprints", False)
@@ -928,6 +971,7 @@ class Exploration(Runtime):
                 self.log("缺少捕虫识别模板（resource/image/exploration/bug_catch_icon.png），自动捕虫将跳过。")
                 auto_bug_on = False
         if rhythm_on:
+            from maapetit.agent.rhythm_free_press import RhythmFreePress
             from maapetit.agent.rhythm_vision import RhythmVision, run_rhythm_session
             self._rhythm_vision = RhythmVision(
                 vertical_scale_fn=lambda: self.capture_vertical_scale,
@@ -940,6 +984,14 @@ class Exploration(Runtime):
                 self._rhythm_charts = self._load_rhythm_charts()
                 if self._rhythm_charts is not None:
                     self._rhythm_song_card = self._open_rhythm_song_card(self._rhythm_charts)
+                if rhythm_free_press_on:
+                    self._rhythm_free_press = RhythmFreePress()
+                    if not self._rhythm_vision.free_press_ready:
+                        self.log(
+                            "缺少节奏挑战自由按键提示模板（resource/image/rhythm/free_press_w.png），"
+                            "自由按键阶段试按提示将跳过。",
+                            detail=True,
+                        )
         else:
             run_rhythm_session = None
         cook_ctrl = None
@@ -1381,6 +1433,8 @@ class Exploration(Runtime):
                         self._read_rhythm_song_card(frame, frame_ts, rhythm_audio)
                         b_hit = self._rhythm_vision.detect_banner(frame)
                         if b_hit is not None:
+                            if self._rhythm_free_press is not None:
+                                self._rhythm_free_press.reset()
                             rhythm_acted = True
                             rhythm_runs += 1
                             # Log locally without blocking RPC so Round 1's t_listen stays exact.
@@ -1454,6 +1508,8 @@ class Exploration(Runtime):
                             for name in due:
                                 schedule.checked(name, now_r, acted=(name == "rhythm"))
                             continue
+                        else:
+                            self._rhythm_free_press_poll(frame, frame_ts, adapter)
                     schedule.checked("rhythm", wall_time.monotonic(), acted=rhythm_acted)
 
                 if "dialogue" in due:

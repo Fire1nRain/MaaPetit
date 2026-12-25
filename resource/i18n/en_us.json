@@ -463,6 +463,8 @@
   "option.AssistRhythm.description": "Recognizes host moves in the Galactic Bazaar Alai Stage Rhythm Challenge and replays A/W/D on beat; audio recognition is used by default and can be switched to vision.",
   "option.AssistRhythmAudio.label": "Audio recognition",
   "option.AssistRhythmAudio.description": "Recognizes host moves from the game's own sound (from the default playback device where the system cannot record one process), so keep the game unmuted; a session that records no sound uses visual recognition. Turn it off to always use visual recognition, which may be less accurate.",
+  "option.AssistRhythmFreePress.label": "Random taps during free-press",
+  "option.AssistRhythmFreePress.description": "In the practice phase before a song starts, recognizes the key hints at the bottom of the screen and randomly taps A/W/D (including short combos) to show auto-rhythm is active; off by default.",
   "option.AssistCooking.label": "Cooking Assist",
   "option.AssistCooking.description": "Automatically presses Esc to skip cooking cutscenes and dismiss the Item Obtained screen without moving the mouse.",
   "option.AssistCrafting.label": "Crafting Assist",

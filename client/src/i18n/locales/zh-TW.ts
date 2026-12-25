@@ -2675,6 +2675,10 @@ export default {
         label: '音訊辨識',
         hint: '讀取遊戲聲音，請勿靜音；關閉後改用視覺辨識，準確度可能降低。',
       },
+      AssistRhythmFreePress: {
+        label: '自由按鍵試按',
+        hint: '正式開場前的自由按鍵階段隨機按 A/W/D，提示自動節奏已生效。',
+      },
       AssistCooking: {
         label: '輔助做菜',
         shortLabel: '做菜',

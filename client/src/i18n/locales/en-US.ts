@@ -2721,6 +2721,10 @@ export default {
         label: 'Audio recognition',
         hint: 'Listens to the game sound, so keep it unmuted; turn off to use vision, which may be less accurate.',
       },
+      AssistRhythmFreePress: {
+        label: 'Free-press taps',
+        hint: 'Randomly taps A/W/D in the free-press phase before a song starts to show auto-rhythm is active.',
+      },
       AssistCooking: {
         label: 'Cooking Assist',
         shortLabel: 'Cooking',

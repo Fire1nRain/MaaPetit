@@ -56,11 +56,11 @@ The bar does not stop the app from keeping records per account. On some PCs the 
 
 ## Game Keybinds & Global Hotkeys
 
-Open **Settings → Runtime & Hotkeys** to configure dialogue, pickup and the rhythm challenge. Resident Assist retains its switches, pickup mode selector and the rhythm challenge's Audio recognition switch.
+Open **Settings → Runtime & Hotkeys** to configure dialogue, pickup and the rhythm challenge. Resident Assist retains its switches, pickup mode selector and the rhythm challenge's Audio recognition and Free-press taps switches.
 
 - **Auto Dialogue** lets you choose the advance key, dialogue choices, NPC exclusions and blacklist.
 - Expand the pickup filters to select a mode, control item pickup, harvesting, snowballs and chests and edit both keyword lists.
-- Expand **Auto-Rhythm Challenge** to turn off Audio recognition, which is on by default, and use vision instead.
+- Expand **Auto-Rhythm Challenge** to turn off Audio recognition (on by default) and use vision instead, or to turn on Free-press taps (off by default).
 
 ### Using hotkeys while playing
 

@@ -438,6 +438,8 @@
   "option.AssistRhythm.description": "은하 바자르 무대 '리듬 챌린지'에서 진행자 동작을 인식해 박자에 맞춰 A/W/D를 자동 입력합니다. 기본적으로 오디오 인식을 사용하며, '오디오 인식'을 끄면 시각 인식으로 전환됩니다.",
   "option.AssistRhythmAudio.label": "오디오 인식",
   "option.AssistRhythmAudio.description": "게임 자체의 소리로 진행자 동작을 인식합니다(시스템이 지원하지 않으면 기본 재생 장치를 녹음). 게임을 음소거하지 마세요. 소리가 녹음되지 않는 판은 시각 인식으로 전환됩니다. 끄면 항상 시각 인식을 사용하며 정확도가 낮아질 수 있습니다.",
+  "option.AssistRhythmFreePress.label": "자유 입력 단계 랜덤 시험 입력",
+  "option.AssistRhythmFreePress.description": "정식 시작 전 자유 입력 연습 단계에서 화면 아래 키 힌트를 인식하고 A/W/D(연속 입력 포함)를 무작위로 눌러 자동 리듬이 활성화되었음을 알립니다. 기본값은 꺼짐입니다.",
   "option.AssistCooking.label": "요리 보조",
   "option.AssistCooking.description": "요리 중 컷신과 아이템 획득 화면을 Esc로 자동 건너뜁니다(마우스 이동 없음).",
   "option.AssistCrafting.label": "제작 보조",
