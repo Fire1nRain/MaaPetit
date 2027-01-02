@@ -285,7 +285,11 @@ class TestPickupModes(unittest.TestCase):
         hands._foreground_input = lambda: adapter
 
         hands.settings = lambda _node: {} if mode_param is None else {"mode": mode_param}
-        return Pickup(mock.Mock(hands=hands)), hands, adapter, events, now, fg_state
+        hands.take_picture = lambda: None
+        hands.ocr = lambda *, roi=None, frame=None: []
+        assist = mock.Mock(hands=hands)
+        assist.talk.detector.ready = False
+        return Pickup(assist), hands, adapter, events, now, fg_state
 
     def test_pickup_mode_parsing_and_fallback(self) -> None:
         for raw, expected in [
@@ -406,13 +410,16 @@ class TestPickupModes(unittest.TestCase):
         pickup, hands, adapter, events, now, _ = self._make_pickup("step_forward")
         f_code = hands.game_keys.get("interact").code
         w_code = hands.game_keys.get("forward").code
+        pick_frame = _draw_f_and_pickup_frame(pickup.detector)
+        hands.take_picture = lambda: pick_frame
 
         def _fake_apis(pressed_vks: set[int]):
             u32 = mock.Mock()
             u32.GetAsyncKeyState.side_effect = lambda vk: 0x8000 if vk in pressed_vks else 0
             return (u32, mock.Mock())
 
-        # 1) No keys held: verify hold F -> hold W -> settle -> hold F timing
+        # 1) No keys held and post-step frame still offers `[F] 拾取`:
+        #    verify hold F -> hold W -> settle -> recheck -> hold F timing
         with mock.patch("time.monotonic", side_effect=lambda: now[0]), \
              mock.patch.object(mouse_guard, "_apis", return_value=_fake_apis(set())):
             self.assertTrue(pickup.press())
@@ -437,7 +444,7 @@ class TestPickupModes(unittest.TestCase):
         self.assertAlmostEqual(t_f2_up - t_f2_down, 0.65, delta=0.06)
         self.assertEqual(adapter.held, set())
 
-        # 2) W alone, Shift+W, Ctrl+W: must NOT inject/release W, still hold F
+        # 2) W alone, Shift+W, Ctrl+W: must NOT inject/release W, still hold 2nd F when prompt remains
         for pressed in ({w_code}, {0x10, w_code}, {0x11, w_code}):
             events.clear()
             with mock.patch("time.monotonic", side_effect=lambda: now[0]), \
@@ -456,6 +463,75 @@ class TestPickupModes(unittest.TestCase):
         self.assertEqual(
             [(op, code) for _, op, code in events],
             [("down", f_code), ("up", f_code), ("down", f_code), ("up", f_code)],
+        )
+
+    def test_step_forward_skips_second_hold_when_post_step_prompt_is_missing_snowball_or_dialogue(self) -> None:
+        from unittest import mock
+        from maapetit.agent import mouse_guard
+
+        def _no_keys_apis():
+            u32 = mock.Mock()
+            u32.GetAsyncKeyState.return_value = 0
+            return (u32, mock.Mock())
+
+        # 1) Post-step prompt shifted to `[F] 拾取雪球` (not whitelisted): must NOT hold 2nd F.
+        pickup, hands, adapter, events, now, _ = self._make_pickup("step_forward")
+        f_code = hands.game_keys.get("interact").code
+        w_code = hands.game_keys.get("forward").code
+        snowball_frame = _draw_f_and_pickup_frame(pickup.detector, trailing_text_ink=True)
+        hands.take_picture = lambda: snowball_frame
+        hands.ocr = lambda *, roi=None, frame=None: [OCRHit("拾取雪球", (882, 434, 76, 22))]
+        with mock.patch("time.monotonic", side_effect=lambda: now[0]), \
+             mock.patch.object(mouse_guard, "_apis", return_value=_no_keys_apis()):
+            self.assertTrue(pickup.press())
+        self.assertEqual(
+            [(op, code) for _, op, code in events],
+            [("down", f_code), ("up", f_code), ("down", w_code), ("up", w_code)],
+        )
+        self.assertEqual(adapter.held, set())
+
+        # 2) Post-step frame has no `[F]` prompt (or capture returned None): must NOT hold 2nd F.
+        blank_frame = np.full((720, 1280, 3), (51, 136, 72), dtype=np.uint8)
+        for post_frame in (blank_frame, None):
+            events.clear()
+            hands.take_picture = lambda f=post_frame: f
+            with mock.patch("time.monotonic", side_effect=lambda: now[0]), \
+                 mock.patch.object(mouse_guard, "_apis", return_value=_no_keys_apis()):
+                self.assertTrue(pickup.press())
+            self.assertEqual(
+                [(op, code) for _, op, code in events],
+                [("down", f_code), ("up", f_code), ("down", w_code), ("up", w_code)],
+            )
+
+        # 3) Dialogue opened after stepping forward: must NOT hold 2nd F even if `[F] 拾取` pixels remain.
+        events.clear()
+        pick_frame = _draw_f_and_pickup_frame(pickup.detector)
+        hands.take_picture = lambda: pick_frame
+        pickup.assist.talk.detector.ready = True
+        pickup.assist.talk.detector.detect.return_value = object()
+        with mock.patch("time.monotonic", side_effect=lambda: now[0]), \
+             mock.patch.object(mouse_guard, "_apis", return_value=_no_keys_apis()):
+            self.assertTrue(pickup.press())
+        self.assertEqual(
+            [(op, code) for _, op, code in events],
+            [("down", f_code), ("up", f_code), ("down", w_code), ("up", w_code)],
+        )
+
+        # 4) Focus lost while capturing post-step frame: must NOT hold 2nd F.
+        pickup, hands, adapter, events, now, fg_state = self._make_pickup("step_forward")
+        pick_frame = _draw_f_and_pickup_frame(pickup.detector)
+
+        def lose_focus_on_capture():
+            fg_state[0] = False
+            return pick_frame
+
+        hands.take_picture = lose_focus_on_capture
+        with mock.patch("time.monotonic", side_effect=lambda: now[0]), \
+             mock.patch.object(mouse_guard, "_apis", return_value=_no_keys_apis()):
+            self.assertTrue(pickup.press())
+        self.assertEqual(
+            [(op, code) for _, op, code in events],
+            [("down", f_code), ("up", f_code), ("down", w_code), ("up", w_code)],
         )
 
     def test_hold_binding_linux_release_failure_retries_keeps_held_and_raises(self) -> None:

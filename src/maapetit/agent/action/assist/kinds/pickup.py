@@ -62,6 +62,16 @@ class Pickup(Help):
         self.tell(self.pickups, 20, f"自动拾取已触发 {self.pickups} 次（{hit.label} / {hit.kind}）。")
         return Look.ACTED
 
+    def _prompt_after_step(self) -> bool:
+        """Re-check the post-step frame so a shifted or non-whitelisted prompt (e.g. snowball) is never blindly picked."""
+        frame = self.hands.take_picture()
+        if frame is None:
+            return False
+        talk = self.assist.talk.detector
+        if talk.ready and talk.detect(frame, include_waiting=True) is not None:
+            return False
+        return self.detector.detect(frame, runtime=self.hands) is not None
+
     def press(self) -> bool:
         hands, window = self.hands, self.hands.window
         key = hands.game_keys.get("interact")
@@ -75,6 +85,12 @@ class Pickup(Help):
             hands.hold(forward, STEP_SECONDS)
         if not hands.stopped and window.foreground():
             hands.pause(SETTLE_SECONDS)
-            if not hands.stopped and window.foreground():
+            if (
+                not hands.stopped
+                and window.foreground()
+                and self._prompt_after_step()
+                and not hands.stopped
+                and window.foreground()
+            ):
                 hands.hold(key, HOLD_SECONDS)
         return True
